@@ -14,9 +14,15 @@ pub(super) fn table() -> &'static HashMap<&'static str, &'static str> {
     TABLE.get_or_init(|| merged(TRANSLATIONS, Language::Hungarian))
 }
 
+#[cfg(test)]
+pub(super) fn entries() -> impl Iterator<Item = (&'static str, &'static str)> {
+    super::screenshots::entries(TRANSLATIONS, Language::Hungarian)
+}
+
 #[rustfmt::skip]
 const TRANSLATIONS: &[(&str, &str)] = &[
     ("macOS isn't letting Hex paste. Add Hex in System Settings > Privacy & Security > System & App Protection Override, then restart Hex.", "A macOS nem engedi, hogy a Hex beillesszen. Add hozzá a Hexet a Rendszerbeállítások > Adatvédelem és biztonság > Rendszer- és alkalmazásvédelem felülbírálása alatt, majd indítsd újra a Hexet."),
+    ("Windows blocked Hex's paste. Your words are on the clipboard: press Ctrl+V. Security software or an app running as administrator can cause this.", "A Windows letiltotta a Hex beillesztését. A szöveg a vágólapon van: nyomja meg a Ctrl+V-t. Ezt biztonsági szoftver vagy rendszergazdaként futó alkalmazás okozhatja."),
     ("Sent to", "Elküldve ide"),
     ("Nothing here yet", "Itt még nincs semmi"),
     ("Dictations, annotations, and captures show here.", "A diktálások, jegyzetek és felvételek itt jelennek meg."),
@@ -182,6 +188,13 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Neutral voice", "Semleges hangvétel"),
     ("Rewrites on this Mac instead of any other rewrite.", "Ezen a Macen fogalmaz át minden más átfogalmazás helyett."),
     ("Rewrite dictations in chosen modes into plain, neutral wording on this Mac, so your writing style doesn't show", "A kiválasztott módokban a diktálásokat egyszerű, semleges megfogalmazásúra fogalmazza át ezen a Macen, hogy ne látszódjon az írásstílusa"),
+    ("Paste short dictations fast", "Rövid diktálások gyors beillesztése"),
+    ("Short dictations paste without the OpenCode rewrite, under a word count you set per mode", "A rövid diktálások OpenCode-átfogalmazás nélkül illesztődnek be, a módonként megadott szószám alatt"),
+    ("Skip for short dictations", "Kihagyás rövid diktálásoknál"),
+    ("Words. Shorter dictations paste right away, without the rewrite.", "Szavak. A rövidebb diktálások azonnal, átfogalmazás nélkül illesztődnek be."),
+    ("Rewrite as a prompt", "Átírás promptként"),
+    ("Turns what you say into a short prompt on this Mac, instead of any other rewrite.", "Ezen a Macen rövid prompttá alakítja, amit mondasz, minden más átfogalmazás helyett."),
+    ("Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists", "A kiválasztott módok diktálásait ezen a Macen rövid prompttá alakítja kódoló ügynökök számára: előbb a cél, aztán listákban a megkötések, a kész feltételei és a nyitott kérdések"),
     ("Sort and filter models", "Modellek rendezése és szűrése"),
     ("By recommendation", "Ajánlás szerint"),
     ("By size", "Méret szerint"),
@@ -200,30 +213,18 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Its file changed since it was imported. Check it again, import it again, or remove it.", "A fájlja megváltozott az importálás óta. Ellenőrizze újra, importálja újra, vagy távolítsa el."),
     ("The imported model", "Az importált modell"),
     ("{model} is missing, so Hex uses {fallback} until you import it again or choose another model", "{model} hiányzik, ezért a Hex a(z) {fallback} modellt használja, amíg újra nem importálja, vagy nem választ másik modellt"),
-    ("{model} changed since it was imported, so Hex uses {fallback} until you import it again or choose another model", "{model} megváltozott az importálás óta, ezért a Hex a(z) {fallback} modellt használja, amíg újra nem importálja, vagy nem választ másik modellt"),
     ("Remove {}?", "Eltávolítja ezt: {}?"),
     ("Import again…", "Újraimportálás…"),
     ("Choose a speech model", "Beszédmodell kiválasztása"),
     ("Hex found speech models already on this computer.", "A Hex beszédmodelleket talált ezen a számítógépen."),
-    ("Hex's recommended model", "A Hex által ajánlott modell"),
-    ("Tested by Hex for quality and reliability", "A Hex minőség és megbízhatóság szempontjából tesztelte"),
-    ("Already downloaded, no download needed", "Már letöltve, nincs szükség letöltésre"),
-    ("Use a model already on this computer", "Már ezen a számítógépen lévő modell használata"),
     ("Not tested by Hex", "A Hex nem tesztelte"),
     ("Compatible doesn't mean accurate: a model that loads can still transcribe poorly.", "A kompatibilitás nem jelent pontosságot: egy betölthető modell még átírhat gyengén."),
-    ("{revision} · {compression} · {source}", "{revision} · {compression} · {source}"),
     ("Found on this computer", "Ezen a számítógépen található"),
     ("Model could not be used.", "A modellt nem sikerült használni."),
     ("It may be too big for this computer's GPU memory.", "Lehet, hogy túl nagy ehhez a számítógép GPU-memóriájához."),
     ("Forget", "Elfelejtés"),
     ("Forget it?", "Elfelejti?"),
     ("Checking the model stopped.", "A modell ellenőrzése leállt."),
-    ("Use the copy already on this computer", "A már ezen a számítógépen lévő példány használata"),
-    ("Download instead", "Inkább letöltés"),
-    ("Download recommended model", "Ajánlott modell letöltése"),
-    ("Already on this computer: {source}", "Már ezen a számítógépen: {source}"),
-    ("Known model", "Ismert modell"),
-    ("Not verified by Hex · Not benchmarked", "A Hex nem ellenőrizte · Nincs teljesítménymérés"),
     ("Imported", "Importálva"),
     ("Not benchmarked", "Nincs teljesítménymérés"),
     ("{} languages", "{} nyelv"),
@@ -368,9 +369,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Shortcuts", "Billentyűparancsok"),
     ("Your desktop granted {}", "Az asztali környezet ezt adta: {}"),
     ("Your desktop did not grant this shortcut", "Az asztali környezet nem adta meg ezt a billentyűparancsot"),
-    ("Last dictation discarded: {}", "Az utolsó diktálás elvetve: {}"),
-    ("too quiet, check your mic level", "túl halk, ellenőrizze a mikrofon szintjét"),
-    ("no speech heard, check your mic level", "nem hallható beszéd, ellenőrizze a mikrofon szintjét"),
     ("GNOME keyboard shortcuts", "GNOME billentyűparancsok"),
     ("Add GNOME keyboard shortcuts", "GNOME billentyűparancsok hozzáadása"),
     ("Adds dictation, paste last and Annotate to GNOME Settings › Keyboard › Custom Shortcuts with your shortcuts. GNOME runs them on the key press, so dictation toggles.", "Hozzáadja a diktálást, az utolsó beillesztését és az Annotálást a GNOME Beállítások › Billentyűzet › Egyéni billentyűparancsok elemhez az Ön billentyűparancsaival. A GNOME a billentyű lenyomásakor futtatja őket, így a diktálás vált."),
@@ -810,7 +808,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Open applications", "Alkalmazások megnyitása"),
     ("Open websites", "Webhelyek megnyitása"),
     ("Voice control", "Hangvezérlés"),
-    ("Meetings (beta)", "Megbeszélések (béta)"),
     ("Offer to record calls and save local transcripts", "Felajánlja a hívások rögzítését és helyben menti az átiratokat"),
     ("Screen & System Audio Recording", "Képernyő- és rendszerhangfelvétel"),
     ("Captures the other participants' audio", "Rögzíti a többi résztvevő hangját"),
@@ -1414,16 +1411,14 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Rewrite by voice", "Átfogalmazás hanggal"),
     ("Copy a capture as one file", "Rögzítés másolása egy fájlként"),
     ("Tab completion for hex", "Tab-kiegészítés a hexhez"),
-    ("Record calls and keep a written copy", "Hívások felvétele és írásos másolat megőrzése"),
     ("A Hex Microphone other apps can pick, with live voice filters", "Egy Hex Microphone, amelyet más alkalmazások is választhatnak, élő hangszűrőkkel"),
-    ("Browse scenes and stories in a window", "Jelenetek és történetek böngészése egy ablakban"),
     ("Split a meeting's text into chapters while it records", "A megbeszélés szövegének fejezetekre bontása felvétel közben"),
     ("Help Parakeet-based speech models hear your Vocabulary words. Rewriting and search use them anyway", "Segít a Parakeet-alapú beszédmodelleknek felismerni a Szókincs szavait. Az átfogalmazás és a keresés enélkül is használja őket"),
     ("Tell left and right Option, Command, Shift, and Control apart, so Right Command + Right Option doesn't trigger from the left keys", "Megkülönbözteti a bal és jobb Option, Command, Shift és Control billentyűt, így a jobb Command + jobb Option nem indul el a bal billentyűkről"),
     ("Show each speech model's error rate, language, and how it was tested, in the model list", "A modelllistában mutatja minden beszédmodell hibaarányát, nyelvét és tesztelésének módját"),
     ("Offer Parakeet Ultra, a tuned Parakeet v3 from Moondream, in the speech model list", "A Parakeet Ultra, a Moondream által hangolt Parakeet v3 felajánlása a beszédmodell-listában"),
     ("Use Menu, Pause, or Scroll Lock as a shortcut by itself, such as Caps Lock remapped to Menu", "A Menu, Pause vagy Scroll Lock önálló billentyűparancsként használata, például a Menu-re átképezett Caps Lock"),
-    ("Use Caps Lock, Insert, Home, End, Page Up, or Page Down as a shortcut by itself", "A Caps Lock, Insert, Home, End, Page Up vagy Page Down önálló billentyűparancsként használata"),
+    ("Use Insert, Home, End, Page Up, or Page Down as a shortcut by itself", "Az Insert, Home, End, Page Up vagy Page Down önálló billentyűparancsként használata"),
     ("Shorten long pauses before the recording is turned into text, so slow computers paste sooner", "Rövidíti a hosszú szüneteket, mielőtt a felvétel szöveggé alakul, így a lassú gépek hamarabb illesztenek be"),
     ("Add your own speech model files saved in smaller formats (Q6_K, Q5_K, or Q4_K). They take less space, but Hex hasn't checked them, so accuracy may vary.", "Adjon hozzá saját, kisebb formátumban mentett beszédmodellfájlokat (Q6_K, Q5_K vagy Q4_K). Kevesebb helyet foglalnak, de a Hex nem ellenőrizte őket, így a pontosság eltérhet."),
     ("Show only downloaded speech models in the list, with the space they take", "Csak a letöltött beszédmodelleket mutatja a listában, a foglalt hellyel együtt"),
@@ -1484,38 +1479,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Also stop an offered or by-hand call recording 30 s after its call app leaves the microphone, even with Stop when the call ends off", "A felajánlott vagy kézzel indított hívásfelvételt is leállítja 30 s-mal azután, hogy a hívóalkalmazás elengedi a mikrofont, akkor is, ha a „Leállítás a hívás végén” ki van kapcsolva"),
     ("Indicator on any display", "Jelző bármelyik kijelzőn"),
     ("Drag the meeting recording indicator to another display and it stays there", "Húzza a megbeszélés-felvétel jelzőjét egy másik kijelzőre, és ott is marad"),
+    ("Suggested", "Javasolt"),
+    ("Recent", "Legutóbbi"),
+    ("Search sessions…", "Munkamenetek keresése…"),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::TRANSLATIONS;
-
-    #[test]
-    fn every_interface_string_has_a_hungarian_translation() {
-        let hungarian = super::table();
-        let missing: Vec<&str> = super::super::all_translations()
-            .map(|(english, _)| *english)
-            .filter(|english| hungarian.get(english).is_none_or(|text| text.is_empty()))
-            .collect();
-        assert!(missing.is_empty(), "no Hungarian for {missing:?}");
-    }
-
-    #[test]
-    fn hungarian_keys_are_unique_and_keep_their_placeholders() {
-        let mut seen = std::collections::HashSet::new();
-        for (english, hungarian) in TRANSLATIONS {
-            assert!(seen.insert(english), "duplicate key {english:?}");
-            let names = english
-                .split('{')
-                .skip(1)
-                .filter_map(|part| part.split_once('}'))
-                .map(|(name, _)| name);
-            for name in names {
-                assert!(
-                    hungarian.contains(&format!("{{{name}}}")),
-                    "translation of {english:?} lost {{{name}}}: {hungarian:?}"
-                );
-            }
-        }
-    }
-}

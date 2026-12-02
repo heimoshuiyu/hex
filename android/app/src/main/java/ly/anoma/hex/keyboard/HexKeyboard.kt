@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -19,8 +20,10 @@ import java.util.concurrent.Executors
 import android.inputmethodservice.InputMethodService
 import android.util.Size
 import android.util.TypedValue
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InlineSuggestionsRequest
 import android.view.inputmethod.InlineSuggestionsResponse
@@ -38,6 +41,7 @@ import ly.anoma.hex.MainActivity
 import ly.anoma.hex.R
 import ly.anoma.hex.diagnostics.Diagnostics
 import ly.anoma.hex.speech.LOW_MEMORY_NOTE
+import ly.anoma.hex.speech.MIC_MUTED_NOTE
 import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.DictationFixStore
 import ly.anoma.hex.speech.DictationPlace
@@ -52,7 +56,9 @@ import ly.anoma.hex.speech.keepAwake
 import ly.anoma.hex.speech.swipeUnreadableIn
 import ly.anoma.hex.speech.typingLayout
 import ly.anoma.hex.typing.AdaptiveTouchStore
+import ly.anoma.hex.typing.FastTaps
 import ly.anoma.hex.typing.ImportedWords
+import ly.anoma.hex.typing.PersonalDictionary
 import ly.anoma.hex.typing.PersonalWords
 import ly.anoma.hex.typing.SpatialDecoder
 import ly.anoma.hex.typing.TypingModel
@@ -67,6 +73,7 @@ internal fun Context.speechNote(note: String?) = when (note) {
     "Microphone unavailable. Try again." -> getString(R.string.keyboard_note_microphone)
     "Couldn’t transcribe. Try again." -> getString(R.string.keyboard_note_transcribe)
     "No speech heard" -> getString(R.string.keyboard_note_no_speech)
+    MIC_MUTED_NOTE -> getString(R.string.keyboard_note_mic_muted)
     "Speech model unavailable" -> getString(R.string.keyboard_note_model)
     "Stopped at 1 minute" -> getString(R.string.keyboard_note_minute)
     LOW_MEMORY_NOTE -> getString(R.string.keyboard_note_low_memory)
@@ -118,7 +125,12 @@ class HexKeyboard : InputMethodService() {
     // Android's personal dictionary is read off the main thread, and again whenever it changes.
     private val words = Executors.newSingleThreadExecutor { Thread(it, "Hex personal words") }
     private val dictionaryChanged = object : ContentObserver(Handler(Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) = engine.personalWordsChanged()
+        override fun onChange(selfChange: Boolean) {
+            engine.personalWordsChanged()
+            // Labs › Keyboard › Learn new words: once the dictionary is read back (the reloads above run first on the
+            // same thread), what it holds decides; a word removed in Android's settings can be learned again.
+            words.execute { added.clear() }
+        }
     }
     internal val engine by lazy {
         KeyboardEngine(InputConnectionTarget(this), feedback, { layoutLanguage }, { typingLanguage },
@@ -128,23 +140,34 @@ class HexKeyboard : InputMethodService() {
             emoji = EmojiWords(assets, words),
             learned = { if (preferences.learnFixes) fixes.record(it) },
             adaptiveTouch = { if (feedback.adaptiveTouch) AdaptiveTouchStore.get(this) else null },
-            swipeUnavailable = ::swipeUnavailable)
+            fastTaps = { if (feedback.fastTaps) FastTaps(feedback.fastTapsGain) { feedback.fastTapsGain = it } else null },
+            swipeUnavailable = ::swipeUnavailable,
+            learnWord = ::learnWord)
     }
+    /** Labs › Keyboard › Emoji search's index, read the first time a search opens. */
+    internal val emojiSearchIndex by lazy { EmojiSearchIndex(assets, words) }
     private val typingChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == TypingPreferences.SUGGEST_SWEAR_WORDS) engine.swearWordsChanged()
         if (key == TypingPreferences.KEY_COLORS || key == TypingPreferences.KEY_COLOR) recolor()
         if (key == TypingPreferences.NUMBER_ROW) engine.numberRowChanged()
+        if (key == TypingPreferences.SWIFTKEY_LAYOUT) engine.swiftKeyLayoutChanged()
+        if (key == TypingPreferences.COMPACT_GERMAN) engine.compactGermanChanged()
         if (key == TypingPreferences.LOCAL_CURRENCY) engine.localCurrencyChanged()
         if (key == TypingPreferences.EMOJI_SUGGESTIONS) engine.emojiSuggestionsChanged()
         if (key == TypingPreferences.KEYBOARD_TOOLS) { engine.keyboardToolsChanged(); watchClipboard() }
+        if (key == TypingPreferences.TOOLS_BETWEEN_WORDS) engine.keyboardToolsChanged()
         if (key == TypingPreferences.VOICE_ONLY) modeChanged()
         if (key == TypingPreferences.VOICE_BAR_FROM_MENU) { collapsed = false; modeChanged(keepDictation = true) }
         if (key == TypingPreferences.PASSWORD_MANAGER_SUGGESTIONS) clearInline()
         if (key == TypingPreferences.HEIGHT) resize()
         if (key == TypingPreferences.ADAPTIVE_TOUCH) engine.adaptiveTouchChanged()
+        if (key == TypingPreferences.FAST_TAPS) engine.fastTapsChanged()
+        if (key == TypingPreferences.FAST_TAPS_GAIN) engine.fastTapsGainChanged(feedback.fastTapsGain)
+        if (key == TypingPreferences.LETTER_SPACES) engine.letterSpacesChanged()
         if (key == TypingPreferences.HEX_KEY_LEFT) view?.hexKeySideChanged()
         if (key == TypingPreferences.USE_IMPORTED_WORDS || key == TypingPreferences.IMPORTED_WORDS) engine.personalWordsChanged()
         if (key == TypingPreferences.CLIPBOARD_HISTORY) clipKeeper.sync()
+        if (key == TypingPreferences.OFFER_COPIED || key == TypingPreferences.CLIPBOARD_HISTORY) view?.toolsChanged()
     }
     // The strip's Paste tool comes and goes with the clipboard (Labs › Keyboard › Keyboard tools): the
     // listener exists only while the lab is on and the input view is shown.
@@ -189,6 +212,8 @@ class HexKeyboard : InputMethodService() {
         val next = if (feedback.clipboardHistory) ClipboardHistory.purge(this) else null
         if (next != null) expiry.postDelayed(expire, (next - System.currentTimeMillis()).coerceAtLeast(0))
         awaitExpiry(next != null)
+        // Labs › Keyboard › Offer what I just copied: a new copy, or one gone, shows in an open strip at once.
+        if (feedback.offerCopied) view?.toolsChanged()
     }
     private fun awaitExpiry(await: Boolean) {
         if (await == awaitingExpiry) return
@@ -208,7 +233,7 @@ class HexKeyboard : InputMethodService() {
         super.onCreate()
         getSharedPreferences("typing", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(typingChanged)
         contentResolver.registerContentObserver(UserDictionary.Words.CONTENT_URI, true, dictionaryChanged)
-        capture = MicCapture(LocalSpeech(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
+        capture = MicCapture(applicationContext, LocalSpeech(applicationContext), DictationPlace.Keyboard, update = ::showStatus, meter = ::showLevel,
             insert = ::commitSpeech)
         // The lab off is the keyboard it always was: never touch the system's subtype list for it.
         if (feedback.voiceOnly) VoiceOnly.setEnabled(this, true)
@@ -217,6 +242,20 @@ class HexKeyboard : InputMethodService() {
         expireClips()
     }
     override fun onEvaluateFullscreenMode() = false
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        matchNavigationBar()
+    }
+
+    /** HexIme's navigation bar colour and icon tint reach the window once, in the light or dark mode it was made in;
+     * the keys follow a later switch, so the bar under them (Android's back and switcher) is set again to match. */
+    private fun matchNavigationBar() {
+        val w = window?.window ?: return
+        @Suppress("DEPRECATION") // Still the colour Android draws under the IME's back and switcher buttons.
+        w.navigationBarColor = getColor(R.color.keyboard)
+        val light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        w.insetsController?.setSystemBarsAppearance(if (resources.getBoolean(R.bool.light_bars)) light else 0, light)
+    }
     override fun onCreateInputView(): View = inputView()
 
     /** The bar for the voice subtype with the lab on, or the collapsed bar, else the full keyboard. */
@@ -299,6 +338,7 @@ class HexKeyboard : InputMethodService() {
     }
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        matchNavigationBar()
         expireClips()
         // A subtype or lab change may have arrived while no view existed: it shows the right one.
         if (voiceOnly()) collapsed = false
@@ -434,6 +474,29 @@ class HexKeyboard : InputMethodService() {
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> R.string.keyboard_hint_microphone
         else -> R.string.keyboard_hint_hold
     })
+    // Labs › Keyboard › Learn new words: what this process added, touched only on the words thread.
+    private val added = HashSet<String>()
+    /** Labs › Keyboard › Learn new words: [word] joins Android's personal dictionary off the main thread (the content
+     * observer then reads it back), and the strip says so until typing starts; a tap on the line takes it out again. */
+    private fun learnWord(word: String, language: String) {
+        words.execute {
+            // The same word kept twice before the dictionary is read back (its chip tapped again) is added once.
+            val key = "$language:${word.lowercase()}"
+            if (!added.add(key)) return@execute
+            if (!PersonalDictionary.add(this, word, language)) { added.remove(key); return@execute }
+            main.post {
+                // Another notice (Hex Preview's update line) keeps the line, and this one gives the strip back to its
+                // suggestions after a few seconds if no key took it away first.
+                val strip = view ?: return@post
+                if (strip.shownNotice != null) return@post
+                val note = StripNotice(getString(R.string.keyboard_note_learned, word), getString(R.string.keyboard_note_dismiss),
+                    tap = { words.execute { PersonalDictionary.remove(contentResolver, word, language); added.remove(key) } },
+                    dismiss = {})
+                strip.notice(note)
+                main.postDelayed({ if (view?.shownNotice === note) view?.notice(null) }, LEARNED_NOTICE_MS)
+            }
+        }
+    }
     /** A swipe in a dictation language without a typing model types nothing: the strip names the language until typing
      * starts, a tap or its ✕ (in place of Hex Preview's update line, which comes back in the next field). */
     private fun swipeUnavailable() {
@@ -622,6 +685,30 @@ class HexKeyboard : InputMethodService() {
         if (fieldGone) capture.leave() else finishSpeech()
         if (kept?.offered == true) { dropKept(); view?.notice(null) }
     }
+    // Labs › Keyboard › Emoji search: Back while it is open leaves the search and the panel for the letters, typing into
+    // the field again, instead of hiding the keyboard. Android 13 and later deliver Back to the keyboard's window as a
+    // back callback, held only while the search is open; Android 12 sends the key.
+    private fun leaveEmojiSearch() { view?.closeEmoji(); engine.letters() }
+    private val searchBack: Any? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        android.window.OnBackInvokedCallback { leaveEmojiSearch() } else null
+    internal fun emojiSearchOpen(open: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val callback = searchBack as android.window.OnBackInvokedCallback
+        val dispatcher = window?.onBackInvokedDispatcher ?: return
+        if (open) dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
+        else dispatcher.unregisterOnBackInvokedCallback(callback)
+    }
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && view?.searchingEmoji == true) { event.startTracking(); return true }
+        return super.onKeyDown(keyCode, event)
+    }
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && view?.searchingEmoji == true) {
+            if (event.isTracking && !event.isCanceled) leaveEmojiSearch()
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
     override fun onFinishInputView(finishingInput: Boolean) { leaveEditor(finishingInput); super.onFinishInputView(finishingInput) }
     override fun onFinishInput() { field.finished(); leaveEditor(fieldGone = true); inField = false; super.onFinishInput() }
     // The keyboard dismissed: the next showing has its keys again (Labs › Keyboard › Voice bar from the Hex menu).
@@ -648,5 +735,7 @@ class HexKeyboard : InputMethodService() {
         const val VOICE_NOTE_MS = 1_200L
         /** How long a dictation whose field went away waits, in memory only, to be offered. */
         const val KEPT_MS = 120_000L
+        /** Labs › Keyboard › Learn new words' line gives the strip back after this long. */
+        const val LEARNED_NOTICE_MS = 4_000L
     }
 }

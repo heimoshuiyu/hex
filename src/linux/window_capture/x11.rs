@@ -390,7 +390,7 @@ fn capture_on(
     );
     let (width, height) = plan.output_dimensions;
     if (width, height) != (frame.width, frame.height) {
-        frame = scrawl_capture::autocrop_lab::resize(&frame, width, height);
+        frame = scrawl_capture::scale::resize(&frame, width, height);
     }
     crate::dictation::attachment::encode_jpeg(frame.width, frame.height, &frame.rgba)
         .map_err(|_| CaptureError::Failed)

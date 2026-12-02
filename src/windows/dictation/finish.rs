@@ -82,6 +82,16 @@ impl PendingTranscription for RemoteSubmission {
     }
 }
 
+/// What a finished capture became.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Submitted {
+    /// The clip went to the dictation worker.
+    pub job: bool,
+    /// The clip was discarded and every sample was exactly zero: the stream
+    /// runs but delivers digital silence (#3228).
+    pub digital_silence: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn submit_capture(
     capture: &mut DictationCapture,
@@ -99,8 +109,8 @@ pub(super) fn submit_capture(
     return_to: Option<crate::windows::paste::CaptureWindow>,
     remote: Option<RemoteCapture>,
     remote_worker: &RemoteSlot,
-) -> Result<bool> {
-    let mut submitted = false;
+) -> Result<Submitted> {
+    let mut submitted = Submitted::default();
     let no_speech = |print: Option<PrintReply>| {
         if let Some(print) = print {
             print.send(PrintedTranscript::NoSpeech);
@@ -112,12 +122,14 @@ pub(super) fn submit_capture(
             events.dictation(DictationPhase::Discarded, "")?
         }
         Finish::Transcribe(clip) if clip.is_near_silent() => {
+            submitted.digital_silence = clip.is_digital_silence();
             no_speech(print);
             events.dictation(DictationPhase::Discarded, "")?
         }
         Finish::Transcribe(mut clip) => {
             let audio_ms = clip.duration_ms();
             let stream = clip.take_stream();
+            let pause_chunks = clip.take_pause_chunks();
             let samples = clip.into_transcription_samples();
             let language = engine
                 .held_selection()
@@ -132,7 +144,7 @@ pub(super) fn submit_capture(
                     samples,
                     remote: remote_worker.clone(),
                 }),
-                None => Box::new(engine.finish(stream, samples)?),
+                None => Box::new(engine.finish(stream, pause_chunks, samples)?),
             };
             let job = OutputJob::Dictation(Box::new(Job {
                 context,
@@ -149,7 +161,7 @@ pub(super) fn submit_capture(
             match jobs.try_send(job) {
                 Ok(()) => {
                     *pending += 1;
-                    submitted = true;
+                    submitted.job = true;
                     events.dictation(DictationPhase::Transcribing, "")?;
                 }
                 Err(TrySendError::Full(_)) => fail(events, "dictation queue is full")?,

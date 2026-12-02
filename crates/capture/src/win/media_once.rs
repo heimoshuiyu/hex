@@ -227,7 +227,7 @@ fn capture(window: isize, long_edge: u32) -> Result<WindowImage> {
     let image = if (width, height) == (frame.width, frame.height) {
         frame
     } else {
-        crate::autocrop_lab::resize(&frame, width, height)
+        crate::scale::resize(&frame, width, height)
     };
     Ok(WindowImage {
         width: image.width,
@@ -428,7 +428,7 @@ mod tests {
             }
         }
         let source = RgbaFrame::new(0, width, height, rgba);
-        let scaled = crate::autocrop_lab::resize(&source, 128, 80);
+        let scaled = crate::scale::resize(&source, 128, 80);
         assert_eq!((scaled.width, scaled.height), (128, 80));
         let at = |x: u32, y: u32| {
             let index = ((y * scaled.width + x) * 4) as usize;

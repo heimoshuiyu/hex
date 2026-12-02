@@ -224,3 +224,52 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "A távoli diktálások egy klipben fejeződnek be; az élő szavak és a leállítási kifejezés helyi átiratot igényelnek",
     ),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Sign in", "Oturum aç"),
+    ("Sign out", "Oturumu kapat"),
+    ("Signing in…", "Oturum açılıyor…"),
+    ("Loading models…", "Modeller yükleniyor…"),
+    ("Refreshing…", "Yenileniyor…"),
+    ("Signing out…", "Oturum kapatılıyor…"),
+    ("Signed out", "Oturum kapatıldı"),
+    ("Signed in", "Oturum açık"),
+    (
+        "Console device authorization",
+        "Console cihaz yetkilendirmesi",
+    ),
+    (
+        "Enter this code in the browser:",
+        "Bu kodu tarayıcıya girin:",
+    ),
+    ("Open verification page", "Doğrulama sayfasını aç"),
+    (
+        "Include clipboard text with each remote dictation",
+        "Her uzak dikteye pano metnini ekle",
+    ),
+    ("Clipboard", "Pano"),
+    (
+        "Include a window screenshot with each remote dictation",
+        "Her uzak dikteye pencere ekran görüntüsü ekle",
+    ),
+    (
+        "X11, Sway 1.12+ or compatible wlroots, and KDE only; GNOME and unknown desktops are unsupported",
+        "Yalnızca X11, Sway 1.12+ veya uyumlu wlroots ve KDE; GNOME ve bilinmeyen masaüstleri desteklenmez",
+    ),
+    (
+        "Automatic screenshots are unavailable on Windows",
+        "Windows'ta otomatik ekran görüntüleri kullanılamaz",
+    ),
+    (
+        "No compatible Console models are available",
+        "Kullanılabilir uyumlu Console modeli yok",
+    ),
+    ("Provider", "Sağlayıcı"),
+    ("Choose a model", "Bir model seç"),
+    ("Variant", "Varyant"),
+    ("Refresh models", "Modelleri yenile"),
+    (
+        "Remote dictations finish as one clip; live words and Stop phrase need Local transcription",
+        "Uzak dikteler tek klip olarak tamamlanır; canlı kelimeler ve durdurma ifadesi yerel transkripsiyon gerektirir",
+    ),
+];

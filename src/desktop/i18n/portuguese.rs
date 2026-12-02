@@ -13,9 +13,15 @@ pub(super) fn table() -> &'static HashMap<&'static str, &'static str> {
     TABLE.get_or_init(|| merged(TRANSLATIONS, Language::Portuguese))
 }
 
+#[cfg(test)]
+pub(super) fn entries() -> impl Iterator<Item = (&'static str, &'static str)> {
+    super::screenshots::entries(TRANSLATIONS, Language::Portuguese)
+}
+
 #[rustfmt::skip]
 const TRANSLATIONS: &[(&str, &str)] = &[
     ("macOS isn't letting Hex paste. Add Hex in System Settings > Privacy & Security > System & App Protection Override, then restart Hex.", "O macOS não está deixando o Hex colar. Adicione o Hex em Ajustes do Sistema > Privacidade e Segurança > Substituição da proteção do sistema e dos apps e reinicie o Hex."),
+    ("Windows blocked Hex's paste. Your words are on the clipboard: press Ctrl+V. Security software or an app running as administrator can cause this.", "O Windows bloqueou a colagem do Hex. Suas palavras estão na área de transferência: pressione Ctrl+V. Um software de segurança ou um app executado como administrador pode causar isso."),
     ("Sent to", "Enviado para"),
     ("Nothing here yet", "Ainda não há nada aqui"),
     ("Dictations, annotations, and captures show here.", "Os ditados, as anotações e as capturas aparecem aqui."),
@@ -190,6 +196,13 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Neutral voice", "Voz neutra"),
     ("Rewrites on this Mac instead of any other rewrite.", "Reescreve neste Mac em vez de qualquer outra reescrita."),
     ("Rewrite dictations in chosen modes into plain, neutral wording on this Mac, so your writing style doesn't show", "Reescreve os ditados dos modos escolhidos em linguagem simples e neutra neste Mac, para que seu estilo de escrita não apareça"),
+    ("Paste short dictations fast", "Colar ditados curtos na hora"),
+    ("Short dictations paste without the OpenCode rewrite, under a word count you set per mode", "Ditados curtos são colados sem a reescrita do OpenCode, abaixo de um número de palavras definido por modo"),
+    ("Skip for short dictations", "Pular em ditados curtos"),
+    ("Words. Shorter dictations paste right away, without the rewrite.", "Palavras. Ditados mais curtos são colados na hora, sem reescrita."),
+    ("Rewrite as a prompt", "Reescrever como prompt"),
+    ("Turns what you say into a short prompt on this Mac, instead of any other rewrite.", "Transforma o que você diz em um prompt curto neste Mac, em vez de qualquer outra reescrita."),
+    ("Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists", "Transforma os ditados dos modos escolhidos em um prompt curto para agentes de programação neste Mac: primeiro o objetivo, depois restrições, critérios de conclusão e perguntas em aberto em listas"),
     ("Sort and filter models", "Ordenar e filtrar modelos"),
     ("By recommendation", "Por recomendação"),
     ("By size", "Por tamanho"),
@@ -208,30 +221,18 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Its file changed since it was imported. Check it again, import it again, or remove it.", "O arquivo dele mudou desde a importação. Verifique-o de novo, importe-o de novo ou remova-o."),
     ("The imported model", "O modelo importado"),
     ("{model} is missing, so Hex uses {fallback} until you import it again or choose another model", "{model} sumiu, então o Hex usa {fallback} até você importá-lo de novo ou escolher outro modelo"),
-    ("{model} changed since it was imported, so Hex uses {fallback} until you import it again or choose another model", "{model} mudou desde a importação, então o Hex usa {fallback} até você importá-lo de novo ou escolher outro modelo"),
     ("Remove {}?", "Remover {}?"),
     ("Import again…", "Importar de novo…"),
     ("Choose a speech model", "Escolha um modelo de voz"),
     ("Hex found speech models already on this computer.", "O Hex encontrou modelos de voz que já estão neste computador."),
-    ("Hex's recommended model", "O modelo recomendado pelo Hex"),
-    ("Tested by Hex for quality and reliability", "Testado pelo Hex quanto à qualidade e confiabilidade"),
-    ("Already downloaded, no download needed", "Já baixado, não é preciso baixar"),
-    ("Use a model already on this computer", "Usar um modelo que já está neste computador"),
     ("Not tested by Hex", "Não testado pelo Hex"),
     ("Compatible doesn't mean accurate: a model that loads can still transcribe poorly.", "Compatível não significa preciso: um modelo que carrega ainda pode transcrever mal."),
-    ("{revision} · {compression} · {source}", "{revision} · {compression} · {source}"),
     ("Found on this computer", "Encontrado neste computador"),
     ("Model could not be used.", "Não foi possível usar o modelo."),
     ("It may be too big for this computer's GPU memory.", "Ele pode ser grande demais para a memória de GPU deste computador."),
     ("Forget", "Esquecer"),
     ("Forget it?", "Esquecê-lo?"),
     ("Checking the model stopped.", "A verificação do modelo parou."),
-    ("Use the copy already on this computer", "Usar a cópia que já está neste computador"),
-    ("Download instead", "Baixar em vez disso"),
-    ("Download recommended model", "Baixar o modelo recomendado"),
-    ("Already on this computer: {source}", "Já está neste computador: {source}"),
-    ("Known model", "Modelo conhecido"),
-    ("Not verified by Hex · Not benchmarked", "Não verificado pelo Hex · Sem testes comparativos"),
     ("Imported", "Importado"),
     ("Not benchmarked", "Sem testes comparativos"),
     ("{} languages", "{} idiomas"),
@@ -827,7 +828,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Open applications", "Abrir aplicativos"),
     ("Open websites", "Abrir sites"),
     ("Voice control", "Controle por voz"),
-    ("Meetings (beta)", "Reuniões (beta)"),
     ("Offer to record calls and save local transcripts", "Oferecer gravar chamadas e salvar transcrições locais"),
     ("Screen & System Audio Recording", "Gravação de tela e áudio do sistema"),
     ("Captures the other participants' audio", "Captura o áudio dos outros participantes"),
@@ -1422,16 +1422,14 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Rewrite by voice", "Reescrever por voz"),
     ("Copy a capture as one file", "Copiar uma captura como um arquivo"),
     ("Tab completion for hex", "Completar o hex com Tab"),
-    ("Record calls and keep a written copy", "Grave chamadas e guarde uma cópia escrita"),
     ("A Hex Microphone other apps can pick, with live voice filters", "Um Hex Microphone que outros apps podem escolher, com filtros de voz ao vivo"),
-    ("Browse scenes and stories in a window", "Navegue por cenas e histórias em uma janela"),
     ("Split a meeting's text into chapters while it records", "Divide o texto de uma reunião em capítulos durante a gravação"),
     ("Help Parakeet-based speech models hear your Vocabulary words. Rewriting and search use them anyway", "Ajuda os modelos de voz baseados no Parakeet a ouvir as palavras do seu Vocabulário. A reescrita e a busca as usam de qualquer forma"),
     ("Tell left and right Option, Command, Shift, and Control apart, so Right Command + Right Option doesn't trigger from the left keys", "Distingue as teclas Option, Command, Shift e Control da esquerda e da direita, para que Command direita + Option direita não dispare com as teclas da esquerda"),
     ("Show each speech model's error rate, language, and how it was tested, in the model list", "Mostra na lista de modelos a taxa de erro, o idioma e como cada modelo de voz foi testado"),
     ("Offer Parakeet Ultra, a tuned Parakeet v3 from Moondream, in the speech model list", "Oferece o Parakeet Ultra, um Parakeet v3 ajustado pela Moondream, na lista de modelos de voz"),
     ("Use Menu, Pause, or Scroll Lock as a shortcut by itself, such as Caps Lock remapped to Menu", "Usa Menu, Pause ou Scroll Lock sozinho como atalho, por exemplo Caps Lock remapeado para Menu"),
-    ("Use Caps Lock, Insert, Home, End, Page Up, or Page Down as a shortcut by itself", "Usa Caps Lock, Insert, Home, End, Page Up ou Page Down sozinho como atalho"),
+    ("Use Insert, Home, End, Page Up, or Page Down as a shortcut by itself", "Usa Insert, Home, End, Page Up ou Page Down sozinho como atalho"),
     ("Shorten long pauses before the recording is turned into text, so slow computers paste sooner", "Encurta as pausas longas antes de o áudio virar texto, para que computadores lentos possam colar mais cedo"),
     ("Add your own speech model files saved in smaller formats (Q6_K, Q5_K, or Q4_K). They take less space, but Hex hasn't checked them, so accuracy may vary.", "Adiciona seus próprios arquivos de modelo de voz salvos em formatos menores (Q6_K, Q5_K ou Q4_K). Eles ocupam menos espaço, mas o Hex não os verificou, então a precisão pode variar."),
     ("Show only downloaded speech models in the list, with the space they take", "Mostra na lista apenas os modelos de voz baixados, com o espaço que ocupam"),
@@ -1492,38 +1490,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Also stop an offered or by-hand call recording 30 s after its call app leaves the microphone, even with Stop when the call ends off", "Também para uma gravação iniciada por oferta ou à mão 30 s depois que o app da chamada deixa o microfone, mesmo com «Parar quando a chamada terminar» desligado"),
     ("Indicator on any display", "Indicador em qualquer tela"),
     ("Drag the meeting recording indicator to another display and it stays there", "Arraste o indicador de gravação de reunião para outra tela e ele fica lá"),
+    ("Suggested", "Sugestões"),
+    ("Recent", "Recentes"),
+    ("Search sessions…", "Buscar sessões…"),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::TRANSLATIONS;
-
-    #[test]
-    fn every_interface_string_has_a_portuguese_translation() {
-        let portuguese = super::table();
-        let missing: Vec<&str> = super::super::all_translations()
-            .map(|(english, _)| *english)
-            .filter(|english| portuguese.get(english).is_none_or(|text| text.is_empty()))
-            .collect();
-        assert!(missing.is_empty(), "no Portuguese for {missing:?}");
-    }
-
-    #[test]
-    fn portuguese_keys_are_unique_and_keep_their_placeholders() {
-        let mut seen = std::collections::HashSet::new();
-        for (english, portuguese) in TRANSLATIONS {
-            assert!(seen.insert(english), "duplicate key {english:?}");
-            let names = english
-                .split('{')
-                .skip(1)
-                .filter_map(|part| part.split_once('}'))
-                .map(|(name, _)| name);
-            for name in names {
-                assert!(
-                    portuguese.contains(&format!("{{{name}}}")),
-                    "translation of {english:?} lost {{{name}}}: {portuguese:?}"
-                );
-            }
-        }
-    }
-}

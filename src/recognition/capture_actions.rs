@@ -13,6 +13,23 @@ fn remote_for_hotkey(
     remote()
 }
 
+/// Brings the HUD and the Caps Lock light up with the press, then starts the
+/// capture. `start` waits until the microphone delivers audio through the
+/// press, which is its input latency plus up to a buffer (about 30 to 60 ms
+/// on common microphones, up to its 100 ms bound), and nothing they show
+/// depends on that. A start the microphone refuses takes them back down.
+fn start_with_hud(
+    indicator: DictationSink<'_>,
+    start: impl FnOnce() -> Result<bool>,
+) -> Result<bool> {
+    indicator.send(DictationIndicatorEvent::Started);
+    let accepted = start()?;
+    if !accepted {
+        indicator.send(DictationIndicatorEvent::Discarded);
+    }
+    Ok(accepted)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_hotkey_action(
     action: HotkeyAction,
@@ -37,10 +54,12 @@ pub(super) fn handle_hotkey_action(
                 crate::transcription::remote::RemoteCapture::start_current,
             );
             dictation.set_hotkey_remote(remote.is_some());
-            let accepted = dictation.start(action_at);
-            if !matches!(accepted, Ok(true)) {
-                crate::screenshots::narration::ended();
-                return accepted;
+            match start_with_hud(indicator, || dictation.start(action_at)) {
+                Ok(true) => {}
+                refused => {
+                    crate::screenshots::narration::ended();
+                    return refused;
+                }
             }
             worker.begin_hotkey(remote);
             // This capture remembers the press it started from. The latch
@@ -50,6 +69,10 @@ pub(super) fn handle_hotkey_action(
             // Labs › Return to app: this paste goes back to the app in front
             // now, even if another one comes forward while the person talks.
             worker.remember_return_to_app();
+            // Labs › Clean up what I say: the tagger's model downloads if
+            // it is missing, and loads, while the person talks.
+            crate::dictation::cleanup::prepare();
+            crate::voice_remote::prepare();
             // Labs › YOLO mode: a shortcut started this capture
             // unless a `hex dictation` command says otherwise below.
             worker.set_started_by_shortcut(true);
@@ -57,15 +80,15 @@ pub(super) fn handle_hotkey_action(
             // no page is read until the capture is held past its threshold.
             context.begin();
             // The tone confirms the press at once; a chord or short tap
-            // retracts it. A released microphone confirms only once it opens.
-            if release.press {
-                feedback::prepare();
-            } else {
+            // retracts it. A released microphone confirms only once it
+            // delivers audio, and its output opens only then: opening a slow
+            // (Bluetooth) output while the microphone starts held back the
+            // microphone's first audio (#3127).
+            if !release.press {
                 feedback::play_provisional_start();
             }
             worker.prepare_paste();
             events.dictation(DictationPhase::Started, "")?;
-            indicator.send(DictationIndicatorEvent::Started);
             emit_state(events, true, device)
         }
         HotkeyAction::Finish => {
@@ -419,11 +442,65 @@ pub(super) fn paste_last(
     Ok(reply)
 }
 
-#[cfg(all(test, hex_capture))]
+#[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[cfg(hex_capture)]
     use crate::app_settings::{ConsoleTranscriptionSettings, RemoteTranscriptionSettings};
+    #[cfg(hex_capture)]
     use crate::parakeet::TranscriptionTarget;
 
+    /// The HUD comes up before the start waits on the microphone's audio
+    /// through the press, so its first frame never waits on input latency.
+    #[test]
+    fn the_hud_hears_the_press_before_the_start_waits_on_audio() {
+        let caps_lock = crate::caps_lock_dictation::CapsLockDictation::for_test();
+        let (hud, events) = crate::dictation::indicator::channel();
+        let indicator = DictationSink {
+            hud: Some(&hud),
+            caps_lock: &caps_lock,
+        };
+        let accepted = start_with_hud(indicator, || {
+            assert!(
+                matches!(events.try_recv(), Ok(DictationIndicatorEvent::Started)),
+                "the HUD already heard the press"
+            );
+            Ok(true)
+        })
+        .unwrap();
+        assert!(accepted);
+        assert!(
+            events.try_recv().is_err(),
+            "an accepted start says nothing more"
+        );
+    }
+
+    /// A start the microphone refuses takes the HUD and the light back down.
+    #[test]
+    fn a_refused_start_takes_the_hud_back_down() {
+        let caps_lock = crate::caps_lock_dictation::CapsLockDictation::for_test();
+        let (hud, events) = crate::dictation::indicator::channel();
+        let indicator = DictationSink {
+            hud: Some(&hud),
+            caps_lock: &caps_lock,
+        };
+        assert!(!start_with_hud(indicator, || Ok(false)).unwrap());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(DictationIndicatorEvent::Started)
+        ));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(DictationIndicatorEvent::Discarded)
+        ));
+        assert_eq!(
+            caps_lock.pattern_for_test(),
+            crate::caps_lock_dictation::LedPattern::Off
+        );
+    }
+
+    #[cfg(hex_capture)]
     #[test]
     fn narration_print_and_raw_print_never_start_remote_capture() {
         for raw in [false, true] {
@@ -447,6 +524,7 @@ mod tests {
         }
     }
 
+    #[cfg(hex_capture)]
     #[test]
     fn ordinary_print_keeps_the_selected_remote_backend() {
         let settings = RemoteTranscriptionSettings {
