@@ -10,7 +10,7 @@
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use color_eyre::eyre::{Result, WrapErr, bail};
 use fs2::FileExt;
@@ -224,9 +224,12 @@ pub fn stage(file: &Path, console: Option<&Path>, version: &str) -> Result<Stage
     let console_staging = support.join("updates").join("hex.com.staging");
     let _ = fs::remove_file(&staging);
     let _ = fs::remove_file(&console_staging);
-    fs::copy(file, &staging)?;
+    // Both paths live under %APPDATA%\hex\updates on the same NTFS volume:
+    // hard-linking avoids writing the entire binary a second time and avoids an
+    // extra Defender on-close scan, falling back to copy across volumes.
+    link_or_copy(file, &staging)?;
     if let Some(console) = console {
-        fs::copy(console, &console_staging)?;
+        link_or_copy(console, &console_staging)?;
     }
     let console_staging = console.map(|_| console_staging);
     let activation = validate_executable(&staging, version)
@@ -359,27 +362,76 @@ fn retarget_shortcuts(folders: &[PathBuf; 3], support: &Path, executable: &Path)
 /// cold PowerShell on a slow ARM machine can take many seconds.
 const SHORTCUT_UPDATE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Waits for `child` without blocking Hex's update lock forever: a redirected
-/// Desktop on an unreachable network share can keep PowerShell from finishing.
-fn wait_for_exit(child: &mut std::process::Child) -> Result<std::process::ExitStatus> {
-    let started = Instant::now();
-    loop {
-        match child
-            .try_wait()
-            .wrap_err("could not wait for the shortcut update")?
-        {
-            Some(status) => return Ok(status),
-            None if started.elapsed() >= SHORTCUT_UPDATE_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!(
-                    "the shortcut update did not finish within {} s",
-                    SHORTCUT_UPDATE_TIMEOUT.as_secs()
-                );
-            }
-            None => std::thread::sleep(Duration::from_millis(50)),
+/// Same-volume NTFS hard link with copy fallback.
+fn link_or_copy(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::hard_link(source, target).or_else(|_| fs::copy(source, target).map(|_| ()))
+}
+
+/// Pre-warms Windows Defender's cache on the newly installed executable path
+/// using `CREATE_SUSPENDED | CREATE_NO_WINDOW` and immediately terminates the
+/// suspended process, moving the Defender scan off the user's post-update click.
+fn warm_defender(executable: &Path) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+        TerminateProcess,
+    };
+    let app: Vec<u16> = executable
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `app` is NUL-terminated UTF-16 and `startup`/`info` are zero-initialized.
+    let ok = unsafe {
+        CreateProcessW(
+            app.as_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_SUSPENDED | CREATE_NO_WINDOW,
+            std::ptr::null(),
+            std::ptr::null(),
+            &raw const startup,
+            &raw mut info,
+        )
+    };
+    if ok != 0 {
+        // SAFETY: immediately terminate the suspended warm-up process and close both handles.
+        unsafe {
+            TerminateProcess(info.hProcess, 0);
+            CloseHandle(info.hThread);
+            CloseHandle(info.hProcess);
         }
     }
+}
+
+/// Waits for `child` via `WaitForSingleObject` without blocking Hex's update
+/// lock forever: a redirected Desktop on an unreachable network share can keep
+/// PowerShell from finishing.
+fn wait_for_exit(child: &mut std::process::Child) -> Result<std::process::ExitStatus> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    let timeout_ms = SHORTCUT_UPDATE_TIMEOUT.as_millis().min(u32::MAX as u128) as u32;
+    // SAFETY: `child` owns its process handle for the duration of this wait.
+    let wait = unsafe { WaitForSingleObject(child.as_raw_handle(), timeout_ms) };
+    if wait == WAIT_OBJECT_0 {
+        return child
+            .wait()
+            .wrap_err("could not read the shortcut update exit status");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    bail!(
+        "the shortcut update did not finish within {} s",
+        SHORTCUT_UPDATE_TIMEOUT.as_secs()
+    );
 }
 
 /// Every path arrives as an environment variable, so no path is interpolated
@@ -396,7 +448,7 @@ const SHORTCUT_REPOINT_SCRIPT: &str = "\
     $ErrorActionPreference = 'Stop'; \
     $shell = New-Object -ComObject WScript.Shell; \
     $executable = $env:HEX_EXECUTABLE; \
-    $working = [IO.Path]::GetDirectoryName($executable); \
+    $working = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($executable))); \
     $versions = $env:HEX_VERSIONS.TrimEnd('\\') + '\\'; \
     $staging = $env:HEX_STAGING; \
     $temp = if ($staging) { Join-Path $staging 'shortcut.tmp.lnk' } else { '' }; \
@@ -689,6 +741,9 @@ pub(super) fn activate(
     // FlushFileBuffers requires write access on Windows, unlike fsync.
     sync_file(&staged)?;
     fs::rename(&staged, &executable)?;
+    if !cfg!(test) {
+        warm_defender(&executable);
+    }
     if let Some(console) = console {
         let installed = version_dir.join("hex.com");
         let staged = version_dir.join("hex.com.partial");
@@ -755,7 +810,8 @@ fn restart_script(pid: u32) -> String {
     format!(
         "$old = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
          if ($old -and -not $old.WaitForExit(300000)) {{ exit 1 }}; \
-         Start-Process -FilePath $env:HEX_EXECUTABLE -ArgumentList 'app'"
+         $cwd = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($env:HEX_EXECUTABLE))); \
+         Start-Process -FilePath $env:HEX_EXECUTABLE -ArgumentList 'app' -WorkingDirectory $cwd"
     )
 }
 
@@ -1020,7 +1076,7 @@ mod tests {
 
         let [managed, foreign, unrelated] = read_shortcuts([&managed, &foreign, &unrelated]);
         assert_eq!(managed.0, new.display().to_string());
-        assert_eq!(managed.1, new.parent().unwrap().display().to_string());
+        assert_eq!(managed.1, support.display().to_string());
         assert_eq!(managed.2, "app");
         assert_eq!(managed.3, format!("{},0", new.display()));
         let elsewhere = elsewhere.display().to_string();
@@ -1098,7 +1154,7 @@ mod tests {
                 executable.display().to_string(),
                 "app".to_owned(),
                 "Hex managed install".to_owned(),
-                working.display().to_string(),
+                support.display().to_string(),
             ],
             "unexpected repaired shortcut: {text}"
         );

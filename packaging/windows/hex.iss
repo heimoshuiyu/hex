@@ -95,7 +95,7 @@ Source: "{#Console}"; DestDir: "{app}\bin"; DestName: "hex.com"; Flags: ignoreve
 Source: "..\..\resources\windows\hex.ico"; DestDir: "{app}\uninstall"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Hex"; Filename: "{app}\versions\{#AppVersion}\hex.exe"; Parameters: "app"; WorkingDir: "{app}\versions\{#AppVersion}"; Comment: "Hex managed install"
+Name: "{userprograms}\Hex"; Filename: "{app}\versions\{#AppVersion}\hex.exe"; Parameters: "app"; WorkingDir: "{app}"; Comment: "Hex managed install"
 
 [Run]
 Filename: "{app}\versions\{#AppVersion}\hex.exe"; Parameters: "app"; Description: "Open Hex"; Flags: postinstall nowait skipifsilent
@@ -140,6 +140,23 @@ begin
   Result := '';
 end;
 
+function MoveFileExW(lpExistingFileName, lpNewFileName: String; dwFlags: DWORD): BOOL;
+  external 'MoveFileExW@kernel32.dll stdcall';
+
+const
+  MOVEFILE_REPLACE_EXISTING = $1;
+  MOVEFILE_WRITE_THROUGH = $8;
+
+{ Replaces Path with Partial atomically (never deleting Path before replacing). }
+procedure ReplaceAtomically(Partial, Path: String);
+begin
+  if not MoveFileExW(Partial, Path, MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+  begin
+    DeleteFile(Partial);
+    RaiseException('Could not replace ' + Path);
+  end;
+end;
+
 { Replaces Path with Contents through a .partial file. }
 procedure WriteAtomically(Path, Contents: String);
 var
@@ -149,9 +166,7 @@ begin
   DeleteFile(Partial);
   if not SaveStringToFile(Partial, Contents, False) then
     RaiseException('Could not write ' + Partial);
-  DeleteFile(Path);
-  if not RenameFile(Partial, Path) then
-    RaiseException('Could not write ' + Path);
+  ReplaceAtomically(Partial, Path);
 end;
 
 { The same as UTF-8 without a byte order mark: SaveStringToFile writes the
@@ -168,9 +183,7 @@ begin
   Lines[0] := Contents;
   if not SaveStringsToUTF8FileWithoutBOM(Partial, Lines, False) then
     RaiseException('Could not write ' + Partial);
-  DeleteFile(Path);
-  if not RenameFile(Partial, Path) then
-    RaiseException('Could not write ' + Path);
+  ReplaceAtomically(Partial, Path);
 end;
 
 { Path's entries compared case-insensitively, ignoring a trailing backslash. }

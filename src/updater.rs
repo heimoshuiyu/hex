@@ -28,6 +28,7 @@ mod staging;
 mod transport;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -453,6 +454,10 @@ impl Core {
 struct Shared {
     core: Mutex<Core>,
     signal: Condvar,
+    /// Set by `Updater::stop` so an in-flight download closes its `.partial`
+    /// file cleanly before process exit instead of pushing cleanup into kernel
+    /// teardown (Defender `MpScanFile` stall).
+    canceled: AtomicBool,
     /// A package manager installed Hex, so "up to date" is its to say.
     packaged: bool,
     /// Why this install can't update itself (Windows), shown with Download
@@ -466,6 +471,7 @@ impl Shared {
         Self {
             core: Mutex::new(Core::new(phase)),
             signal: Condvar::new(),
+            canceled: AtomicBool::new(false),
             packaged,
             blocked,
         }
@@ -590,6 +596,7 @@ impl Updater {
     }
 
     pub fn stop(&self) {
+        self.shared.canceled.store(true, Ordering::Release);
         lock(&self.shared.core).stop = true;
         self.shared.signal.notify_all();
     }
@@ -852,8 +859,14 @@ fn check(
             transport::prune(&updates, None);
             #[cfg(target_os = "windows")]
             if matches!(method, Method::Direct { .. }) && platform::console_missing() {
-                let installed = download_console(&manifest, &manifest_url, &user_agent, &updates)
-                    .and_then(|file| file.map_or(Ok(()), |file| platform::install_console(&file)));
+                let installed = download_console(
+                    &manifest,
+                    &manifest_url,
+                    &user_agent,
+                    &updates,
+                    &shared.canceled,
+                )
+                .and_then(|file| file.map_or(Ok(()), |file| platform::install_console(&file)));
                 if let Err(error) = installed {
                     tracing::warn!(error = %format!("{error:#}"), "could not add hex.com to this install");
                 }
@@ -903,11 +916,25 @@ fn check(
             lock(&shared.core).begin_download();
             transport::prune(&updates, Some(&target.sha256));
             #[cfg(target_os = "linux")]
-            verify_linux_signature(&manifest, &manifest_url, &user_agent, &target, &updates)?;
-            let file = transport::download(&url, &user_agent, &target, &updates)?;
+            verify_linux_signature(
+                &manifest,
+                &manifest_url,
+                &user_agent,
+                &target,
+                &updates,
+                &shared.canceled,
+            )?;
+            let file =
+                transport::download(&url, &user_agent, &target, &updates, Some(&shared.canceled))?;
             #[cfg(target_os = "windows")]
-            let staged = download_console(&manifest, &manifest_url, &user_agent, &updates)
-                .and_then(|console| platform::stage(&file, console.as_deref(), &version));
+            let staged = download_console(
+                &manifest,
+                &manifest_url,
+                &user_agent,
+                &updates,
+                &shared.canceled,
+            )
+            .and_then(|console| platform::stage(&file, console.as_deref(), &version));
             #[cfg(not(target_os = "windows"))]
             let staged = platform::stage(&file, &version);
             let staged = staged.wrap_err_with(|| format!("could not stage Hex {version}"))?;
@@ -970,6 +997,7 @@ fn verify_linux_signature(
     user_agent: &str,
     target: &protocol::Target,
     updates: &Path,
+    canceled: &AtomicBool,
 ) -> Result<()> {
     let manifest = protocol::parse_manifest(manifest)
         .ok_or_else(|| eyre!("the update manifest was rejected: malformed"))?;
@@ -982,7 +1010,7 @@ fn verify_linux_signature(
     }
     let url = protocol::resolve_url(manifest_url, &signature.url)
         .ok_or_else(|| eyre!("the signature URL {} is not usable", signature.url))?;
-    let file = transport::download(&url, user_agent, signature, updates)?;
+    let file = transport::download(&url, user_agent, signature, updates, Some(canceled))?;
     platform::verify_signature(&target.sha256, &std::fs::read(file)?)
 }
 
@@ -994,6 +1022,7 @@ fn download_console(
     manifest_url: &str,
     user_agent: &str,
     updates: &Path,
+    canceled: &AtomicBool,
 ) -> Result<Option<PathBuf>> {
     let Some(manifest) = protocol::parse_manifest(manifest) else {
         return Ok(None);
@@ -1003,7 +1032,7 @@ fn download_console(
     };
     let url = protocol::resolve_url(manifest_url, &target.url)
         .ok_or_else(|| eyre!("the hex.com URL {} is not usable", target.url))?;
-    transport::download(&url, user_agent, target, updates).map(Some)
+    transport::download(&url, user_agent, target, updates, Some(canceled)).map(Some)
 }
 
 /// Whether `decision` replaces the staged update: only a different release
