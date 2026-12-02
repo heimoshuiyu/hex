@@ -472,10 +472,17 @@ fn result(
     });
     // Reveal the words within the growing surface, never over the copy buttons.
     let summary = col().key("summary-lane").clip_rounded(0.).children(summary);
-    let rows = col()
-        .key("rows")
-        .px(PANEL_PAD)
-        .children(copy_rows(p, capsule, false));
+    let rows =
+        col()
+            .key("rows")
+            .px(PANEL_PAD)
+            .children(copy_rows(p, capsule, false).into_iter().map(|row| {
+                if manifest.is_none() {
+                    row.cursor(Cursor::Default)
+                } else {
+                    row
+                }
+            }));
     // The lead copy is as far from the title's row as from the next copy.
     let rows = if top {
         rows.pt(ROW_GAP).pb(PANEL_PAD)
