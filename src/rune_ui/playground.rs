@@ -291,6 +291,12 @@ const PATHS: &[(&str, &str)] = &[
     ("mac-labs-search", "Window/General/Labs search"),
     ("mac-labs-settings", "Window/General/Labs settings"),
     ("mac-labs-yolo-mode", "Window/General/Labs YOLO mode"),
+    ("mac-picker-console", "Window/General/Console picker"),
+    (
+        "mac-picker-console-device",
+        "Window/General/Console device authorization",
+    ),
+    ("mac-general-console", "Window/General/Console selected"),
     (
         "mac-labs-yolo-mode-picker",
         "Window/General/Labs YOLO mode picker",
@@ -343,6 +349,10 @@ const PATHS: &[(&str, &str)] = &[
     ("portal-mouse", "Linux & Windows/Settings · mouse button"),
     ("windows-settings", "Linux & Windows/Settings · Windows"),
     ("windows-labs", "Linux & Windows/Labs · Windows"),
+    (
+        "linux-picker-console",
+        "Linux & Windows/Console picker · Linux",
+    ),
     ("linux-labs", "Linux & Windows/Labs · Linux"),
     ("disabled", "Linux & Windows/Disabled"),
     ("capturing", "Linux & Windows/Recording a shortcut"),

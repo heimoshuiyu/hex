@@ -20,13 +20,15 @@ use editor::{Listen, Talk};
 static OVER: Mutex<Option<Arc<editor::Narration>>> = Mutex::new(None);
 
 /// A dictation started: with the Lab on and a shot's editor open, it talks
-/// over that shot.
-pub(crate) fn started() {
+/// over that shot. The returned bool is this Start's only editor snapshot.
+pub(crate) fn started() -> bool {
     let request = crate::labs::screenshots().then(editor::narration).flatten();
+    let active = request.is_some();
     *OVER.lock().unwrap_or_else(|e| e.into_inner()) = request.clone();
     if let Some(request) = request {
         editor::listen(request, Listen::Recording);
     }
+    active
 }
 
 /// The dictation was discarded or cancelled: nothing lands.

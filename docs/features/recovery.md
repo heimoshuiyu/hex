@@ -132,6 +132,27 @@ Check in [parakeet.rs](../../src/parakeet.rs):
 output). Proof limit: controlled ordered output; not target-app clipboard
 consumption.
 
+Choosing OpenCode Console in General does not change this lifecycle: the card
+selection is pinned before capture, and accepted local or remote jobs still
+drain in submission order. A requested screenshot that is empty, unsupported,
+denied, timed out, or failed aborts the Console request instead of sending
+audio without it. GNOME on Wayland, Hyprland, niri, and unknown Wayland
+desktops return Unsupported without trying a portal or full-screen fallback;
+an X11 session uses X11. Successful focused-window context is a memory-only
+JPEG of at most 2 MiB with a 1280-pixel long edge; a backend still working
+after the shared two-second
+finish wait is detached, so its late result is never attached to a newer
+recording.
+
+Listener shutdown stops Console work before joining its worker: Linux and
+Windows shut the RemoteWorker down before joining the single output worker, and
+macOS does so before draining inference, so a network wait never holds Quit. A
+cancelled queued job never runs; macOS also fails a submission that races
+shutdown instead of starting a new worker. Checks:
+`output_guard_cancels_and_joins_even_on_listener_error` (Linux),
+`a_remote_submit_after_shutdown_fails_instead_of_starting_a_worker`, and the
+serial-queue tests in `transcription::remote_worker`.
+
 ### Rearm Without A Phantom Capture
 
 `recover.shortcut`: an ordinary chord or missed release can leave stale shortcut

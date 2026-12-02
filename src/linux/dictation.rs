@@ -1,7 +1,7 @@
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -43,7 +43,7 @@ use silence::reopen_silent_stream;
 use typing::CaptureTyping;
 
 struct Job {
-    transcript: PendingTranscript,
+    transcript: JobTranscript,
     context: crate::linux::context::PendingContext,
     audio_ms: u64,
     /// The language the model was asked for at submission.
@@ -64,6 +64,16 @@ struct Job {
     /// Labs › Stop phrase: the words its capture ended with, read when the
     /// phrase was heard and removed from the transcript before processing.
     stop_phrase: Option<String>,
+}
+
+/// A Console capture becomes a request only in the output worker, so
+/// attachments and the remote queue never hold the hotkey thread.
+enum JobTranscript {
+    Local(PendingTranscript),
+    Remote {
+        capture: crate::transcription::remote::RemoteCapture,
+        samples: Vec<f32>,
+    },
 }
 
 enum OutputJob {
@@ -105,19 +115,43 @@ struct Finishing {
     released: Instant,
     /// Labs › Stop phrase: the words that ended this capture, when they did.
     stop_phrase: Option<String>,
+    remote: Option<crate::transcription::remote::RemoteCapture>,
 }
 
+/// The output worker and the Console worker it starts on first use. Shutting
+/// the remote worker down before joining output keeps exit bounded: a wait on
+/// an HTTP exchange can outlast the listener otherwise.
 struct OutputWorker {
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
+    remote: Arc<Mutex<Option<crate::transcription::remote_worker::RemoteWorker>>>,
+}
+
+impl OutputWorker {
+    fn shutdown(&mut self) -> Result<()> {
+        self.stop.store(true, Ordering::Release);
+        let remote = self
+            .remote
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(mut remote) = remote {
+            remote.shutdown();
+        }
+        if self
+            .worker
+            .take()
+            .is_some_and(|worker| worker.join().is_err())
+        {
+            return Err(eyre!("Linux dictation worker panicked"));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for OutputWorker {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        let _ = self.shutdown();
     }
 }
 
@@ -200,7 +234,9 @@ pub(crate) fn run(
     // for this listener starts parked, as after an idle unload, until the
     // first dictation. A prepared model starts loaded; the idle timer unloads
     // it.
+    let remote_at_launch = crate::app_settings::remote_transcription_enabled(&settings);
     let transcriber = match transcriber {
+        _ if remote_at_launch => None,
         Some(transcriber) => Some(transcriber),
         None if crate::labs::unload_idle().is_some() => None,
         None => Some(LocalTranscriber::load(
@@ -223,6 +259,7 @@ pub(crate) fn run(
     let mut output = OutputWorker {
         stop: Arc::new(AtomicBool::new(false)),
         worker: None,
+        remote: Arc::new(Mutex::new(None)),
     };
     // A missing microphone falls back to the default one. A released
     // microphone opens only while a dictation records.
@@ -247,6 +284,7 @@ pub(crate) fn run(
     let paste_keys = hotkey_status.keys();
     let (jobs, job_receiver) = mpsc::sync_channel::<OutputJob>(2);
     let (result_sender, results) = mpsc::channel();
+    let output_remote = output.remote.clone();
     let worker_stop = output.stop.clone();
     output.worker = Some(thread::spawn(move || {
         crate::linux::input::activity::start();
@@ -256,24 +294,24 @@ pub(crate) fn run(
             if worker_stop.load(Ordering::Acquire) {
                 break;
             }
-            let (mut job, kind) = match job {
-                OutputJob::Dictation(job) if job.print.is_some() => (*job, OutputKind::Printed),
-                OutputJob::Dictation(job) => (*job, OutputKind::Dictation),
+            let result = match job {
+                OutputJob::Dictation(job) => output::process_job(
+                    job,
+                    &output_remote,
+                    &worker_stop,
+                    &mut paster,
+                    &output_settings,
+                    &mut last_dictation,
+                ),
                 OutputJob::PasteLast => {
                     let result = output::paste_last(&mut paster, last_dictation.as_ref())
                         .map(|()| String::new())
                         .map_err(|error| format!("{error:#}"));
-                    if result_sender
-                        .send(OutputResult {
-                            kind: OutputKind::PasteLast,
-                            result,
-                            stop_phrase_only: false,
-                        })
-                        .is_err()
-                    {
-                        break;
+                    OutputResult {
+                        kind: OutputKind::PasteLast,
+                        result,
+                        stop_phrase_only: false,
                     }
-                    continue;
                 }
                 OutputJob::TypedText => {
                     let result = paster
@@ -289,125 +327,14 @@ pub(crate) fn run(
                         })
                         .map(|()| String::new())
                         .map_err(|error| format!("{error:#}"));
-                    if result_sender
-                        .send(OutputResult {
-                            kind: OutputKind::TypedText,
-                            result,
-                            stop_phrase_only: false,
-                        })
-                        .is_err()
-                    {
-                        break;
+                    OutputResult {
+                        kind: OutputKind::TypedText,
+                        result,
+                        stop_phrase_only: false,
                     }
-                    continue;
                 }
             };
-            let started = Instant::now();
-            let mut stop_phrase_only = false;
-            let result = (|| -> Result<String> {
-                let transcribed = job.transcript.wait().map_err(|error| eyre!(error))?;
-                let inference_ms = started.elapsed().as_millis() as u64;
-                tracing::info!(
-                    source = transcribed.source.label(),
-                    finish_ms = transcribed.finish_ms,
-                    audio_ms = job.audio_ms,
-                    "transcribed Linux dictation"
-                );
-                use crate::dictation::modes::output::{
-                    EMPTY_TRANSCRIPT_ERROR, InsertPlan, InsertResult, OutputTarget,
-                    PreparedTranscript, prepare_transcript,
-                };
-                let target = OutputTarget::from_flavour(job.flavour, kind == OutputKind::Printed);
-                let text = match prepare_transcript(
-                    transcribed.text,
-                    job.stop_phrase.as_deref(),
-                    target,
-                ) {
-                    PreparedTranscript::StopPhraseOnly => {
-                        if let Some(session) = job.typing.take() {
-                            session.cancel();
-                        }
-                        if let Some(print) = job.print.take() {
-                            print.send(PrintedTranscript::NoSpeech);
-                        }
-                        stop_phrase_only = true;
-                        return Ok(String::new());
-                    }
-                    PreparedTranscript::Empty => {
-                        if let Some(session) = job.typing.take() {
-                            session.cancel();
-                        }
-                        if let Some(print) = job.print.take() {
-                            print.send(PrintedTranscript::NoSpeech);
-                        }
-                        return Err(eyre!(EMPTY_TRANSCRIPT_ERROR));
-                    }
-                    PreparedTranscript::Ready(text) => text,
-                };
-                let clipboard = paster.as_ref().ok().map(LinuxPaster::clipboard);
-                let mut insert = |text: &str, plan: InsertPlan| -> Result<InsertResult> {
-                    let paster = paster.as_mut().map_err(|error| eyre!("{error:#}"))?;
-                    match plan {
-                        InsertPlan::CopyOnly => {
-                            paster.copy(text)?;
-                            Ok(InsertResult {
-                                sent: false,
-                                copied: true,
-                            })
-                        }
-                        InsertPlan::Paste { send, standalone } => {
-                            paster.paste_dictation(
-                                text,
-                                job.flavour.terminal_paste(),
-                                standalone,
-                            )?;
-                            if send {
-                                paster.press_return()?;
-                            }
-                            Ok(InsertResult {
-                                sent: send,
-                                copied: false,
-                            })
-                        }
-                    }
-                };
-                output_settings.deliver(
-                    text,
-                    target,
-                    &job.language,
-                    (!target.is_print()).then_some(&mut insert as output::Insert<'_>),
-                    clipboard,
-                    &mut last_dictation,
-                    job.audio_ms,
-                    inference_ms,
-                    started,
-                    job.recording.take(),
-                    job.typing.take(),
-                    job.context.finish(),
-                    job.by_shortcut,
-                )
-            })()
-            .map_err(|error| format!("{error:#}"));
-            if let Some(print) = job.print.take() {
-                print.send(match &result {
-                    Ok(text) if text.trim().is_empty() => PrintedTranscript::NoSpeech,
-                    Ok(text) => PrintedTranscript::Text(text.clone()),
-                    Err(error) => PrintedTranscript::Failed(error.clone()),
-                });
-            }
-            tracing::info!(
-                audio_ms = job.audio_ms,
-                elapsed_ms = started.elapsed().as_millis(),
-                "completed Linux dictation job"
-            );
-            if result_sender
-                .send(OutputResult {
-                    kind,
-                    result,
-                    stop_phrase_only,
-                })
-                .is_err()
-            {
+            if result_sender.send(result).is_err() {
                 break;
             }
         }
@@ -468,6 +395,7 @@ pub(crate) fn run(
     // without processing, or Labs › Terminal paste).
     let mut recording_flavour = crate::dictation::DictationFlavour::Normal;
     let mut recording_by_shortcut = false;
+    let mut recording_remote = None;
     // Labs › Stop phrase: this capture's detector, fresh for every capture.
     let mut stop_phrase = crate::dictation::stop_phrase::Detector::new();
     let mut pending = 0_usize;
@@ -541,7 +469,12 @@ pub(crate) fn run(
             });
             if let Some(next) = next_settings.take() {
                 register |= shortcuts(&next) != shortcuts(&settings);
-                model.want(&next.transcription);
+                // Console dictation loads no local model by itself. An
+                // explicit local choice saves the Local backend first, so
+                // its settings update reaches this branch.
+                if !crate::app_settings::remote_transcription_enabled(&next) {
+                    model.want(&next.transcription);
+                }
                 toggle = next.shortcut_mode == crate::dictation::ShortcutMode::Toggle;
                 paste_with_shift.store(next.paste_with_shift, Ordering::Relaxed);
                 if next.indicator_position != settings.indicator_position {
@@ -578,10 +511,11 @@ pub(crate) fn run(
                 }
             }
             // A GPU without room for two copies: the engine swaps in place.
-            if pending == 0 {
+            if pending == 0 && !crate::app_settings::remote_transcription_enabled(&settings) {
                 model.start_reload(|selection| engine.reload(selection));
             }
             if pending == 0
+                && !crate::app_settings::remote_transcription_enabled(&settings)
                 && let Some(next) = model.take_ready()
             {
                 let old =
@@ -656,6 +590,7 @@ pub(crate) fn run(
                 flavour,
                 by_shortcut,
                 stop_phrase,
+                remote,
                 ..
             } = finishing.take().expect("a release is finishing");
             let silent = submit_capture(
@@ -672,6 +607,7 @@ pub(crate) fn run(
                 &mut active_typing,
                 context,
                 stop_phrase,
+                remote,
             )?;
             if silent
                 && reopen_silent_stream(
@@ -802,6 +738,8 @@ pub(crate) fn run(
                     }
                     recording_flavour = flavour;
                     recording_by_shortcut = !command;
+                    recording_remote =
+                        crate::transcription::remote::RemoteCapture::start(&settings);
                     // Labs › Stop phrase: a new capture listens for the phrase
                     // from its own words.
                     stop_phrase = crate::dictation::stop_phrase::Detector::new();
@@ -818,15 +756,17 @@ pub(crate) fn run(
                         start_capture(&mut capture, pressed_at, pre_roll, || {
                             feedback::play_provisional_start();
                         });
-                        typing::begin(
-                            &capture,
-                            toggle,
-                            wayland,
-                            &mut live_typing,
-                            &mut next_capture_id,
-                            &mut active_typing,
-                        );
-                        stream_when_due(&mut capture, &engine, toggle);
+                        if recording_remote.is_none() {
+                            typing::begin(
+                                &capture,
+                                toggle,
+                                wayland,
+                                &mut live_typing,
+                                &mut next_capture_id,
+                                &mut active_typing,
+                            );
+                            stream_when_due(&mut capture, &engine, toggle);
+                        }
                     } else {
                         // The microphone cannot capture yet: recording begins
                         // at its first fresh chunk.
@@ -843,6 +783,7 @@ pub(crate) fn run(
                     // Released before the opening microphone produced audio:
                     // nothing was captured.
                     start_pending = false;
+                    recording_remote = None;
                     typing::cancel(&mut active_typing);
                     if let Some(print) = print.take() {
                         print.send(PrintedTranscript::NoSpeech);
@@ -881,6 +822,7 @@ pub(crate) fn run(
                         // Labs › Stop phrase: the phrase's own finish carries
                         // its words, which the job removes.
                         stop_phrase: finish_phrase,
+                        remote: recording_remote.take(),
                         ..begin_finishing(&capture, released_at, print.take(), || {
                             suppressor.restore_then(feedback::deferred_stop())
                         })
@@ -931,6 +873,7 @@ pub(crate) fn run(
                     crate::transcription::other_model::request();
                 }
                 HotkeyEvent::Cancel if capture.is_recording() => {
+                    recording_remote = None;
                     capture.cancel();
                     typing::cancel(&mut active_typing);
                     feedback::retract_start();
@@ -1069,6 +1012,7 @@ pub(crate) fn run(
                         suppressor.restore();
                         service.lost(MICROPHONE_LOST);
                     } else if capture.is_recording() && finishing.is_none() {
+                        recording_remote = None;
                         capture.cancel();
                         typing::cancel(&mut active_typing);
                         feedback::retract_start();
@@ -1151,7 +1095,7 @@ pub(crate) fn run(
                 // A release in its tail never starts an input method: a
                 // short tap must stay inert even while its last audio lands.
                 // A client's dictation returns its text and types nothing.
-                if finishing.is_none() && !service.is_active() {
+                if finishing.is_none() && !service.is_active() && recording_remote.is_none() {
                     typing::begin(
                         &capture,
                         toggle,
@@ -1161,7 +1105,9 @@ pub(crate) fn run(
                         &mut active_typing,
                     );
                 }
-                stream_when_due(&mut capture, &engine, toggle);
+                if recording_remote.is_none() {
+                    stream_when_due(&mut capture, &engine, toggle);
+                }
                 if let Some(partial) = capture.report_live_text() {
                     if let Some(typing) = &active_typing {
                         typing.session.preedit(&partial.stable, &partial.tentative);
@@ -1292,15 +1238,7 @@ pub(crate) fn run(
     drop(hotkey);
     drop(input);
     drop(jobs);
-    if output
-        .worker
-        .take()
-        .expect("dictation output worker exists")
-        .join()
-        .is_err()
-    {
-        return Err(eyre!("Linux dictation worker panicked"));
-    }
+    output.shutdown()?;
     println!("Stopped.");
     Ok(())
 }
@@ -1375,6 +1313,7 @@ fn begin_finishing(
         by_shortcut: false,
         released: Instant::now(),
         stop_phrase: None,
+        remote: None,
     }
 }
 
@@ -1393,6 +1332,7 @@ fn submit_capture(
     typing: &mut Option<CaptureTyping>,
     context: crate::linux::context::PendingContext,
     stop_phrase: Option<String>,
+    remote: Option<crate::transcription::remote::RemoteCapture>,
 ) -> Result<bool> {
     // A discarded capture drops this guard without starting or ending a
     // session; a transcribed one moves it into the job.
@@ -1419,13 +1359,21 @@ fn submit_capture(
             let audio_ms = clip.duration_ms();
             let stream = clip.take_stream();
             let samples = clip.into_transcription_samples();
+            let remote_requested = remote.is_some();
             let language = engine
                 .held_selection()
                 .unwrap_or_else(|| crate::app_settings::transcription_selection().1)
                 .language;
             let recording = crate::history::Recording::keep(&samples);
+            // Local finishes on submission, as before. Console's request is
+            // built and queued by the output worker; this thread only pinned
+            // what the capture started with.
+            let transcript = match remote {
+                Some(capture) => JobTranscript::Remote { capture, samples },
+                None => JobTranscript::Local(engine.finish(stream, samples)?),
+            };
             let job = OutputJob::Dictation(Box::new(Job {
-                transcript: engine.finish(stream, samples)?,
+                transcript,
                 context,
                 audio_ms,
                 language,
@@ -1443,7 +1391,14 @@ fn submit_capture(
                 }
                 Err(TrySendError::Full(_)) => {
                     // The dropped job's session guard cancels its preedit.
-                    fail(events, "dictation queue is full")?;
+                    fail(
+                        events,
+                        if remote_requested {
+                            crate::transcription::remote::failure("dictation queue is full")
+                        } else {
+                            "dictation queue is full".into()
+                        },
+                    )?;
                 }
                 Err(TrySendError::Disconnected(_)) => {
                     return Err(eyre!("dictation worker is unavailable"));
@@ -1467,7 +1422,11 @@ fn active_state(recording: bool, pending: usize) -> VoiceState {
 /// Logs a failed dictation or paste with the sound set's error sound.
 fn fail(events: &EventLog, error: impl Into<String>) -> Result<()> {
     feedback::play(Tone::Error);
-    events.dictation(DictationPhase::Failed(error.into()), "")?;
+    let error = error.into();
+    if error.starts_with("Remote transcription") {
+        crate::rune_ui::live_text::show_failure(&error);
+    }
+    events.dictation(DictationPhase::Failed(error), "")?;
     Ok(())
 }
 
@@ -1645,6 +1604,7 @@ mod tests {
             &mut None,
             Default::default(),
             None,
+            None,
         )
         .unwrap();
         assert!(silent);
@@ -1797,6 +1757,7 @@ mod tests {
             &mut None,
             Default::default(),
             None,
+            None,
         )
         .unwrap();
         assert_eq!(pending, 1);
@@ -1869,6 +1830,7 @@ mod tests {
             &mut None,
             Default::default(),
             None,
+            None,
         )
         .unwrap();
 
@@ -1906,6 +1868,7 @@ mod tests {
             false,
             &mut None,
             Default::default(),
+            None,
             None,
         )
         .unwrap();
@@ -2029,6 +1992,7 @@ mod tests {
             let mut output = OutputWorker {
                 stop: stopped.clone(),
                 worker: None,
+                remote: Arc::new(Mutex::new(None)),
             };
             let (_jobs, receiver) = mpsc::channel::<()>();
             let stop = stopped.clone();

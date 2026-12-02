@@ -174,6 +174,28 @@ capture's words read its `audio.wav` through the same reader
 (`capture_host/words.rs`), so an hours-long capture is transcribed one piece
 at a time without holding the session.
 
+General's OpenCode Console card adds `remote_transcription.backend`,
+`remote_transcription.console.provider_key`,
+`remote_transcription.console.model_id`,
+`remote_transcription.console.variant`,
+`remote_transcription.include_screenshot`, and
+`remote_transcription.include_clipboard` to the ordinary settings registry.
+The backend records which General card is selected and defaults to Local;
+the variant is empty for the model's Default; both context switches default to
+off. Only the listener's dictation path sends to Console (a shortcut or `hex
+dictation`): `/dictations`, `/streams`, and `/transcriptions` stay local. The
+`remote_screenshot` capability is present on all three OSes: macOS uses
+ScreenCaptureKit, Linux has explicit X11, Sway 1.12+/river/wayfire/labwc, and
+KDE backends, and Windows takes one Windows.Graphics.Capture frame of the
+focused window. GNOME on Wayland, Hyprland, niri, and unknown Wayland
+desktops return Unsupported; an X11 session uses the X11 path, so this is not
+a general Wayland capability. Every
+focused-window attachment is a memory-only JPEG of at most 2 MiB with a
+1280-pixel long edge. Clipboard and remote transcription are
+available on all three OSes. Console tokens, device codes, login state, catalog
+data, and session JSON are deliberately not settings keys or `/control`
+fields, and there is no CLI free-form Console URL or API-key setting.
+
 `hex completions` also never reaches `/control`: it prints a script
 generated at runtime from the top-level `Cli` of the OS running it
 (`src/main.rs` on macOS, `src/linux.rs`, `src/windows.rs`, each flattening

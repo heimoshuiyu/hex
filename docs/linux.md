@@ -702,6 +702,48 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   opt-in clipboard restore above, the opt-in call recording controls
   below, and the opt-in Annotate overlays below. Transcript text travels on stdin, not command-line
   arguments.
+- General's OpenCode Console card has a separate, default-off **Screenshot**
+  opt-in for one dictation. It captures only the focused window into
+  memory as a JPEG of at most 2 MiB, with a 1280-pixel long edge and the
+  attachment's two-second finish cap; no temporary file or clipboard entry
+  is produced, and no output/full-screen frame is captured. The user-approved
+  backend matrix is deliberately narrower than "Wayland": X11 uses
+  `_NET_ACTIVE_WINDOW` plus `XGetImage`; Sway 1.12+, river, wayfire, and labwc
+  use only their foreign-toplevel and image-copy protocols; KDE uses KWin's
+  `org.kde.KWin.ScreenShot2` active-window method.
+  Sway versions before 1.12 and compositors without those protocols return
+  Unsupported. GNOME on Wayland, Hyprland, niri, and unknown Wayland
+  desktops return Unsupported; GNOME's private Shell method is restricted to
+  trusted core components and can write a file or the clipboard, while the
+  generic portal has no non-interactive active-window target. None of these
+  paths opens a picker or falls back to a portal or a whole display. Any Empty,
+  Unsupported, PermissionDenied, TimedOut, or Failed result stops the Console
+  request instead of sending audio without the requested image. X11's and
+  Sway's backend budgets are 1.2 seconds and KDE's is 1.5 seconds, each below
+  the shared cap.
+- KDE Plasma 6.7 authorizes that KWin method only for desktop entries that
+  declare `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`.
+  Packaged launchers and the direct installer's
+  `~/.local/share/applications/anomaly.hex.desktop` carry that declaration;
+  Hex's launcher repair preserves it too. Plasma 6.8 no longer requires the
+  declaration but remains compatible with it. The autostart entry does not
+  need it.
+
+  Automated coverage uses synthetic frames, pure dispatch/error-mapping tests,
+  and headless UI scenes. Real checks on 2026-11-29 covered headless Sway 1.12
+  on wlroots 0.20.2 (native xdg_toplevel pixels, long-edge scaling, focus
+  changes, and clipboard text/image/mixed/empty), Xvfb + i3 X11 (window pixels,
+  the i3 frame, and clipboard text/image; the xclip binary-served-as-`STRING`
+  guard was fixed and passed 156/156 checks), and KWin 6.7.5 on a virtual output
+  (ScreenShot2 `NoAuthorized` without the desktop entry, capture with it,
+  alpha unpremultiply, scaling, and ext-data-control clipboard snapshot and
+  restore). A physical Sway session also captured an XWayland window's BGR888
+  shm frame and reached Console with HTTP 200, covering the packed 24-bit
+  BGR888 decode path. Limits: KWin 6.8, other wlroots compositors, HiDPI and
+  multi-output, GNOME on Wayland (still Unsupported), and macOS/Windows
+  screenshots remain unverified. Two windows with the same `(app_id, title)`
+  still fail closed without a request; GNOME Wayland returns Unsupported without
+  a request or portal prompt.
 - The overlay uses layer-shell. Without it (GNOME), only the HUD opens on
   XWayland as an override-redirect, click-through window that never takes
   focus. The meeting capsules take clicks, so there a call offer opens the

@@ -19,8 +19,9 @@ use crate::history::History;
 #[cfg(test)]
 use crate::history::HistoryKind;
 use crate::paste::{PasteMode, Paster};
+use crate::transcription::PendingTranscription;
 use crate::transcription::WarmTranscriber;
-use crate::transcription::engine::{PendingTranscript, TranscriptionEngine};
+use crate::transcription::engine::TranscriptionEngine;
 use crate::transcription::gguf_session::{OfflineGgufSession, output_truncated};
 use crate::transcription::models::{
     TranscriptionModelId, TranscriptionSelection, model_path, validate,
@@ -90,7 +91,7 @@ struct InferenceJob {
     job_id: DictationJobId,
     control: Arc<JobControl>,
     submitted_at: Instant,
-    transcript: PendingTranscript,
+    transcript: Box<dyn PendingTranscription>,
     audio_ms: u64,
     prepare_ms: u128,
     target: TranscriptionTarget,
@@ -107,6 +108,106 @@ struct InferenceJob {
     /// Labs › Stop phrase: the words its capture ended with, read when the
     /// phrase was heard, removed from the transcript before processing.
     stop_phrase: Option<String>,
+    /// Whether this job runs the local model. A remote job only waits on the
+    /// network, so it must not hold the dictation inference guard meetings
+    /// and Annotate check.
+    local_inference: bool,
+}
+
+/// The serial Console worker and whether shutdown has stopped it. Both
+/// live under one mutex so a submission racing shutdown can neither start a
+/// fresh worker nor miss the stopped one.
+#[derive(Default)]
+struct RemoteOwner {
+    worker: Option<crate::transcription::remote_worker::RemoteWorker>,
+    stopping: bool,
+}
+
+impl RemoteOwner {
+    /// Fails once shutdown has stopped Console work, before any submission
+    /// may start a new worker.
+    fn running(&self) -> std::result::Result<(), String> {
+        if self.stopping {
+            Err(crate::transcription::remote::failure(
+                "remote transcription worker stopped",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Marks this owner stopped and gives up its worker, so the caller can
+    /// shut that worker down without holding this mutex through its join.
+    fn stop(&mut self) -> Option<crate::transcription::remote_worker::RemoteWorker> {
+        self.stopping = true;
+        self.worker.take()
+    }
+
+    /// Queues `request` on the one serial worker, starting it on first use.
+    /// Once stopped, this fails instead of starting a fresh worker.
+    fn submit(
+        &mut self,
+        request: crate::transcription::remote::RemoteRequest,
+    ) -> std::result::Result<crate::transcription::remote_worker::RemotePending, String> {
+        self.running()?;
+        if self.worker.is_none() {
+            self.worker = Some(
+                crate::transcription::remote_worker::RemoteWorker::start(crate::console::shared()?)
+                    .map_err(crate::transcription::remote::failure)?,
+            );
+        }
+        self.worker
+            .as_ref()
+            .expect("remote worker was started")
+            .submit(request)
+    }
+}
+
+/// One remote clip whose context wait and submission happen on the dictation
+/// inference worker. The shortcut path pins the Console choice and starts the
+/// attachment reads, but never waits for them.
+struct PendingRemote {
+    capture: Option<crate::transcription::remote::RemoteCapture>,
+    samples: Option<Vec<f32>>,
+    worker: Arc<Mutex<RemoteOwner>>,
+}
+
+impl PendingTranscription for PendingRemote {
+    fn wait(
+        mut self: Box<Self>,
+    ) -> std::result::Result<crate::transcription::engine::Transcribed, String> {
+        // Quit stops Console work before it drains inference: fail before
+        // waiting on attachments or starting a worker after that.
+        {
+            let remote = self
+                .worker
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            remote.running()?;
+        }
+        let capture = self
+            .capture
+            .take()
+            .ok_or("remote transcription was already submitted")?;
+        let samples = self
+            .samples
+            .take()
+            .ok_or("remote transcription was already submitted")?;
+        // The attachment deadline starts here, on the inference worker, so a
+        // stuck screenshot or clipboard read can never delay the release or
+        // the next capture on the shortcut path.
+        let request = capture.request(samples, crate::dictation::attachment::FINISH_WAIT_CAP)?;
+        let pending = {
+            let mut remote = self
+                .worker
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            remote.submit(request)?
+        };
+        // The serial remote worker owns the request now; the mutex is
+        // released before its network wait.
+        pending.wait()
+    }
 }
 
 struct ProcessorJob {
@@ -232,6 +333,7 @@ pub struct DictationWorker {
     inference_worker: Option<thread::JoinHandle<()>>,
     processor_workers: Vec<thread::JoinHandle<()>>,
     output_worker: Option<thread::JoinHandle<()>>,
+    remote_worker: Arc<Mutex<RemoteOwner>>,
 }
 
 #[derive(Default)]
@@ -249,6 +351,8 @@ struct WorkerState {
     /// Whether the dictation shortcut, rather than `hex dictation`, started
     /// the capture now recording (Labs › YOLO mode).
     started_by_shortcut: bool,
+    /// The hotkey capture's Console choice and its own optional attachments.
+    remote: Option<crate::transcription::remote::RemoteCapture>,
 }
 
 impl WorkerState {
@@ -280,8 +384,9 @@ impl DictationWorker {
         // Labs › Free memory when idle parks a GGUF model at launch too:
         // the first dictation reloads it, so memory stays free until then.
         // Apple Speech holds no model of Hex's and stays loaded.
-        let parked = crate::labs::unload_idle().is_some()
-            && validate(&selection).is_ok_and(|definition| definition.runtime.is_gguf());
+        let parked = crate::transcription::remote::RemoteCapture::active()
+            || (crate::labs::unload_idle().is_some()
+                && validate(&selection).is_ok_and(|definition| definition.runtime.is_gguf()));
         let engine = if parked {
             TranscriptionEngine::start_parked(selection)
         } else {
@@ -349,7 +454,24 @@ impl DictationWorker {
             inference_worker: Some(inference_worker),
             processor_workers,
             output_worker: Some(output_worker),
+            remote_worker: Arc::new(Mutex::new(RemoteOwner::default())),
         }
+    }
+
+    /// Pins one hotkey capture's remote backend and optional context. Service
+    /// dictations, meetings, Annotate, and local API streams never set this.
+    pub fn begin_hotkey(&self, remote: Option<crate::transcription::remote::RemoteCapture>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remote = remote;
+    }
+
+    pub fn cancel_hotkey(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remote = None;
     }
 
     /// Labs › Return to app (macOS): remembers the app in front as this
@@ -454,19 +576,39 @@ impl DictationWorker {
             _ => crate::history::Recording::keep(&samples),
         };
         let prepare_ms = submitted_at.elapsed().as_millis();
-        let offline = Box::new(move |model: &mut WarmTranscriber, samples: Vec<f32>| {
-            let _busy = DictationInference::begin();
-            let transcriber = model
-                .activate(&selection)
-                .map_err(|error| error.to_string())?;
-            crate::dictation::vocabulary::for_capture(&screen_terms, || {
-                transcriber.transcribe(samples)
-            })
-            .map_err(|error| error.to_string())
-        });
-        let transcript = engine
-            .finish_with(stream, samples, offline)
-            .map_err(|_| "dictation worker is unavailable")?;
+        let remote = if matches!(target, TranscriptionTarget::Service) {
+            None
+        } else {
+            state.remote.take()
+        };
+        let local_inference = remote.is_none();
+        let transcript: Box<dyn PendingTranscription> = match remote {
+            // Waiting for the capture's attachments and submitting the
+            // request belong to the inference stage, not the shortcut/hotkey
+            // event path.
+            Some(remote) => Box::new(PendingRemote {
+                capture: Some(remote),
+                samples: Some(samples),
+                worker: self.remote_worker.clone(),
+            }),
+            None => {
+                let offline = Box::new(move |model: &mut WarmTranscriber, samples: Vec<f32>| {
+                    let _busy = DictationInference::begin();
+                    let transcriber = model
+                        .activate(&selection)
+                        .map_err(|error| error.to_string())?;
+                    crate::dictation::vocabulary::for_capture(&screen_terms, || {
+                        transcriber.transcribe(samples)
+                    })
+                    .map_err(|error| error.to_string())
+                });
+                Box::new(
+                    engine
+                        .finish_with(stream, samples, offline)
+                        .map_err(|_| "dictation worker is unavailable")?,
+                )
+            }
+        };
         let ticket = OutputTicket::new(
             job_id.0,
             TicketKind::Dictation { job_id, target },
@@ -489,6 +631,7 @@ impl DictationWorker {
             recording,
             send_gate,
             stop_phrase,
+            local_inference,
         }) {
             Ok(()) => {
                 state.next_sequence += 1;
@@ -628,7 +771,22 @@ impl DictationWorker {
     }
 
     fn shutdown(&mut self) {
-        // Accepted jobs still finish: the inference worker drains its queue.
+        // Stop Console work before draining inference: a wait on an HTTP
+        // exchange can otherwise keep the inference worker, and Quit,
+        // blocked. Marking the owner stopped first makes a submission
+        // racing this shutdown fail instead of starting a new worker; the
+        // stopped worker is shut down outside the mutex.
+        let remote = self
+            .remote_worker
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stop();
+        if let Some(mut remote) = remote {
+            remote.shutdown();
+        }
+        // Accepted local jobs still finish: the inference worker drains its
+        // queue. Console work was stopped above, so a remote wait fails now
+        // instead of holding this join.
         self.inference_jobs.take();
         join_worker(self.inference_worker.take(), "dictation inference");
         for worker in self.processor_workers.drain(..) {
@@ -800,7 +958,10 @@ fn run_inference_worker(
     events: &mpsc::Sender<WorkerEvent>,
 ) {
     while let Ok(job) = jobs.recv() {
-        let _busy = DictationInference::begin();
+        // Local inference holds the guard for the engine's whole run. A
+        // remote job is a network wait, and holding it there would keep
+        // meetings and Annotate from their own local model work.
+        let _busy = job.local_inference.then(DictationInference::begin);
         let _ = events.send(WorkerEvent::Stage {
             job_id: job.job_id,
             stage: DictationJobStage::Transcribing,
@@ -829,11 +990,7 @@ fn run_inference_worker(
                 crate::dictation::modes::output::PreparedTranscript::StopPhraseOnly
                 | crate::dictation::modes::output::PreparedTranscript::Empty => String::new(),
             };
-            tracing::debug!(
-                raw_transcript = raw,
-                corrected_transcript = corrected,
-                "prepared local transcript"
-            );
+            tracing::debug!("prepared dictation transcript without logging its contents");
             corrected
         });
         let timings = JobTimings {
@@ -1749,10 +1906,12 @@ mod tests {
                 skipped: BTreeSet::new(),
                 return_to: None,
                 started_by_shortcut: false,
+                remote: None,
             })),
             inference_worker: None,
             processor_workers: Vec::new(),
             output_worker: None,
+            remote_worker: Arc::new(Mutex::new(RemoteOwner::default())),
         };
         let mut ordered = OrderedOutputs::default();
         for _ in 1..MAX_PENDING_OUTPUTS {
@@ -2115,6 +2274,39 @@ mod tests {
         assert!(
             !text.contains("p p p p") && !text.contains("p-p-p-p"),
             "pathological token repetition: {text}"
+        );
+    }
+
+    /// Shutdown stops Console work before inference is joined: a submission
+    /// that races it must fail, never start a fresh worker.
+    #[test]
+    fn a_remote_submit_after_shutdown_fails_instead_of_starting_a_worker() {
+        let mut remote = RemoteOwner::default();
+        assert!(remote.stop().is_none(), "no worker had started");
+        assert!(remote.stopping);
+        assert!(remote.worker.is_none());
+
+        let request = crate::transcription::remote::RemoteRequest::new(
+            crate::console::RemoteModel {
+                provider_key: "opencode".into(),
+                model_id: "fixture".into(),
+                name: "Fixture".into(),
+                image_input: false,
+                variants: Vec::new(),
+            },
+            vec![0.0],
+        );
+        let error = match remote.submit(request) {
+            Ok(_) => panic!("a stopped owner started a remote worker"),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("remote transcription worker stopped"),
+            "{error}"
+        );
+        assert!(
+            remote.worker.is_none(),
+            "a stopped owner keeps no worker to start"
         );
     }
 }

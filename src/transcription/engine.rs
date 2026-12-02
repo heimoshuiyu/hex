@@ -372,6 +372,8 @@ pub struct Transcribed {
 pub enum Source {
     Stream,
     Offline,
+    /// A whole clip transcribed by OpenCode Console, never a local stream.
+    Remote,
     /// The stream could not be used; the reason is logged with the result.
     Fallback(String),
 }
@@ -381,6 +383,7 @@ impl Source {
         match self {
             Self::Stream => "stream",
             Self::Offline => "offline",
+            Self::Remote => "remote",
             Self::Fallback(_) => "fallback",
         }
     }
@@ -883,6 +886,13 @@ impl TranscriptionEngine {
         }
     }
 
+    /// Stops accepting work and aborts the active run without waiting for the
+    /// owned worker. Dropping the engine applies the same bounded shutdown.
+    pub fn stop(&self) {
+        self.running.stop();
+        let _ = self.commands.send(Command::Shutdown);
+    }
+
     /// Makes this the engine that meeting transcription and the local API share.
     pub fn share(self: &Arc<Self>) {
         *SHARED.lock().unwrap_or_else(|error| error.into_inner()) = Arc::downgrade(self);
@@ -1053,9 +1063,7 @@ fn padded_whole_clip(
 
 impl Drop for TranscriptionEngine {
     fn drop(&mut self) {
-        self.running.stop();
-        // A live stream's sender may outlive the engine; stop explicitly.
-        let _ = self.commands.send(Command::Shutdown);
+        self.stop();
         let Some(thread) = self.thread.take() else {
             return;
         };
@@ -1536,6 +1544,7 @@ mod tests {
     fn source_labels_distinguish_fallbacks() {
         assert_eq!(Source::Stream.label(), "stream");
         assert_eq!(Source::Offline.label(), "offline");
+        assert_eq!(Source::Remote.label(), "remote");
         assert_eq!(Source::Fallback("x".into()).label(), "fallback");
     }
 

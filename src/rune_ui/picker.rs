@@ -1,4 +1,5 @@
-//! The speech model: the local transcription picker, a modal that compares
+//! The speech source picker: OpenCode Console plus the local transcription
+//! picker, a modal that compares
 //! the saved language's first three models side by side
 //! ([`compare`]) and lists every model a step away
 //! ([`list`]), and the Language select below the model in
@@ -11,6 +12,7 @@
 //! confirmation.
 
 mod compare;
+pub(super) mod console;
 mod facts;
 mod list;
 
@@ -85,6 +87,8 @@ pub(super) enum View {
 
 #[derive(Default)]
 pub(super) struct Picker {
+    /// OpenCode Console's account, catalog, and device-flow workers.
+    pub(super) console: console::State,
     pub(super) view: View,
     /// The models that don't speak the saved language, in the full list.
     pub(super) others_open: bool,
@@ -135,6 +139,13 @@ impl Picker {
     }
 
     pub(super) fn selected_ready(&self, settings: &AppSettings) -> bool {
+        if crate::app_settings::remote_transcription_enabled(settings) {
+            // Console dictates only with a saved provider and model. The
+            // session behind them is the Console card's own state, so this
+            // check stays local: no network and no catalog read.
+            let console = &settings.remote_transcription.console;
+            return !console.provider_key.is_empty() && !console.model_id.is_empty();
+        }
         transcription_models::validate(&settings.transcription)
             .is_ok_and(|model| self.ready(&model, &settings.transcription.language))
     }
@@ -155,10 +166,13 @@ pub(super) fn open(ui: &mut Ui) {
     ui.picker.downloaded_only = false;
     ui.picker.view = View::Compare;
     ui.picker.others_open = false;
-    ui.picker.in_use_first = ui
-        .picker
-        .selected_installed(&ui.settings)
-        .then_some(ui.settings.transcription.model);
+    ui.picker.in_use_first = if crate::app_settings::remote_transcription_enabled(&ui.settings) {
+        None
+    } else {
+        ui.picker
+            .selected_installed(&ui.settings)
+            .then_some(ui.settings.transcription.model)
+    };
 }
 
 /// Switches between the comparison and the full list.
@@ -370,6 +384,9 @@ pub(super) fn close(ui: &mut Ui) {
 pub(super) fn on_close(ui: &mut Ui) {
     ui.picker.in_use_first = None;
     ui.picker.clear_deletion();
+    if !crate::app_settings::remote_transcription_enabled(&ui.settings) {
+        console::deactivate(ui);
+    }
 }
 
 pub(super) fn cancel(ui: &mut Ui) {
@@ -378,11 +395,30 @@ pub(super) fn cancel(ui: &mut Ui) {
     }
 }
 
+/// Selects Local before any local model preparation. A failed settings save
+/// leaves Console selected and starts no local work.
+pub(super) fn select_local(ui: &mut Ui) -> bool {
+    if !crate::app_settings::remote_transcription_enabled(&ui.settings) {
+        return true;
+    }
+    if !ui.update(|settings| {
+        settings.remote_transcription.backend =
+            crate::app_settings::RemoteTranscriptionBackend::Local;
+    }) {
+        return false;
+    }
+    console::deactivate(ui);
+    true
+}
+
 /// Asks for `model` with the saved language when it supports it, else with
 /// its default language, which Settings then names.
 pub(super) fn choose(ui: &mut Ui, model: &ModelDefinition) {
     ui.picker.clear_deletion();
     ui.found.error = None;
+    if !select_local(ui) {
+        return;
+    }
     let current = &ui.settings.transcription;
     // A file that is here but not checked is not active yet: choosing it
     // sends it through the model preparation, which verifies and adopts it.
@@ -454,8 +490,9 @@ pub(super) fn delete(ui: &mut Ui, id: TranscriptionModelId) {
 }
 
 /// The picker's scrim and panel over the window ([`modal_sheet`]).
-pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
+pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
     let c = &p.k.c;
+    let mut console_overlays = Vec::new();
     let language = ui.settings.transcription.language.clone();
     let view = ui.picker.view;
     let inset = match view {
@@ -519,7 +556,10 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
                 &transcription_models::picker_models(&language),
             );
             header = header.pl(24.0).child(heading(&title));
-            compare::body(ui, p, &entries, &language)
+            col()
+                .key("compare-with-console")
+                .child(console::card(ui, p, &mut console_overlays))
+                .child(compare::body(ui, p, &entries, &language))
         }
         View::All => {
             let shown = shown_models(ui, &language);
@@ -585,12 +625,17 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> [El; 2] {
         .child(header);
     // The comparison fits; the list scrolls inside the window's height.
     panel = match view {
-        View::Compare => panel.child(content),
-        View::All => panel
+        View::Compare if !crate::app_settings::remote_transcription_enabled(&ui.settings) => {
+            panel.child(content)
+        }
+        _ => panel
             .h(PANEL_HEIGHT)
             .child(super::scroll_body(p.k, "model-scroll", content)),
     };
     modal_sheet(p, "picker", panel, close)
+        .into_iter()
+        .chain(console_overlays)
+        .collect()
 }
 
 /// `model`'s preparation label and progress while the service prepares it.
@@ -723,12 +768,13 @@ fn hidden_note(ui: &Ui, p: Paint, shown: &[PickerModel], language: &str) -> Opti
     let transcription = ui.view.as_ref().map(|view| &view.transcription);
     let preparing = transcription.and_then(|t| t.preparing);
     let selected = transcription_models::definition(ui.settings.transcription.model);
-    let active = transcription_selection_is_active(
-        &ui.settings.transcription,
-        &selected,
-        ui.picker
-            .installed(&selected, selected.language_for(language)),
-    )
+    let active = (!crate::app_settings::remote_transcription_enabled(&ui.settings)
+        && transcription_selection_is_active(
+            &ui.settings.transcription,
+            &selected,
+            ui.picker
+                .installed(&selected, selected.language_for(language)),
+        ))
     .then_some(selected.id);
     let (id, is_preparing) = hidden_model(shown, preparing, active)?;
     let model = transcription_models::definition(id);
@@ -843,6 +889,34 @@ mod tests {
 
     fn ids(models: &[PickerModel]) -> Vec<TranscriptionModelId> {
         models.iter().map(|(model, _)| model.id).collect()
+    }
+
+    #[test]
+    fn console_selection_needs_a_saved_model_not_local_readiness() {
+        let mut settings = AppSettings::default();
+        settings.remote_transcription.backend =
+            crate::app_settings::RemoteTranscriptionBackend::Console;
+        let picker = Picker {
+            installed: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert!(
+            !picker.selected_ready(&settings),
+            "Console without a saved model cannot dictate"
+        );
+        settings.remote_transcription.console.provider_key = "opencode".into();
+        assert!(
+            !picker.selected_ready(&settings),
+            "a provider without a model cannot dictate"
+        );
+        settings.remote_transcription.console.model_id = "audio-general".into();
+        assert!(
+            picker.selected_ready(&settings),
+            "Console does not need the local model"
+        );
+        settings.remote_transcription.backend =
+            crate::app_settings::RemoteTranscriptionBackend::Local;
+        assert!(!picker.selected_ready(&settings));
     }
 
     #[test]

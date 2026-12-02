@@ -17,6 +17,7 @@
 mod dim;
 pub(crate) mod narration;
 mod picker;
+pub(crate) mod quiet;
 mod recording;
 pub(crate) mod save;
 pub(crate) mod system_shortcut;

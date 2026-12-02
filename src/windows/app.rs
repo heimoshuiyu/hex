@@ -408,6 +408,11 @@ impl WindowsDesktopHost {
             self.report_switch_error(&error);
             return;
         }
+        // The shortcut switches between local models, so it leaves Console
+        // before preparing the other one.
+        if !self.choose_local() {
+            return;
+        }
         self.manual_choice();
         self.checking = false;
         self.pending_swap = Some(plan.other);
@@ -428,11 +433,46 @@ impl WindowsDesktopHost {
         }
     }
 
+    /// A model chosen by its memorable name in the tray or by a hex command
+    /// is a local choice: save the local source before preparing it, or
+    /// Console would prepare a model nothing runs.
     fn choose_model(&mut self, model: TranscriptionModelId, language: String) {
         self.manual_choice();
         self.checking = false;
+        if !self.choose_local() {
+            return;
+        }
         let selection = crate::transcription::models::TranscriptionSelection { model, language };
         self.start_preparation(selection, false);
+    }
+
+    /// Whether this settings snapshot sends hotkey dictations to Console.
+    fn remote_enabled(&self) -> bool {
+        crate::app_settings::remote_transcription_enabled(&self.settings)
+    }
+
+    /// Saves the local speech model as the source, keeping both saved model
+    /// pairs, so an explicit local choice leaves Console instead of being
+    /// prepared behind it. A failed save keeps Console and shows the error
+    /// where a failed switch does.
+    fn choose_local(&mut self) -> bool {
+        use crate::app_settings::RemoteTranscriptionBackend;
+        if !self.remote_enabled() {
+            return true;
+        }
+        let mut candidate = self.settings.clone();
+        candidate.remote_transcription.backend = RemoteTranscriptionBackend::Local;
+        match self.settings.update(&candidate) {
+            Ok(saved) => {
+                self.apply_settings(&saved);
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not save the local speech model");
+                self.preparation.set_error(Some(format!("{error:#}")));
+                false
+            }
+        }
     }
 
     /// Starts a preparation that isn't a swap, dropping any swap it
@@ -442,6 +482,11 @@ impl WindowsDesktopHost {
         selection: crate::transcription::models::TranscriptionSelection,
         installed_only: bool,
     ) {
+        // Only automatic switching reaches this while Console dictates; an
+        // explicit local choice saves Local first (choose_local).
+        if self.remote_enabled() {
+            return;
+        }
         self.pending_swap = None;
         self.preparation.start(selection, installed_only);
     }
@@ -608,7 +653,8 @@ impl WindowsDesktopHost {
             return;
         }
         let selection = self.runtime_selection();
-        if !self.model_ready() {
+        // Console needs no local model: Hex starts and asks it for the text.
+        if !self.remote_enabled() && !self.model_ready() {
             // Only a preparation for the selected model (its check, or a
             // download of it) is worth waiting for. Anything else keeps the
             // old answer and is left running.

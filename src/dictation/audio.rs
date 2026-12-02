@@ -154,6 +154,8 @@ enum Command {
         device: Option<String>,
     },
     SetReleaseWhileIdle(bool),
+    /// The next hotkey capture uses Console, so it must not open a local stream.
+    SetHotkeyRemote(bool),
     /// The person demonstrably cannot dictate (the display asleep, the
     /// session locked, or the Mac asleep): a warm microphone released for
     /// that reason closes at once instead of waiting out Labs › Keep mic
@@ -203,6 +205,7 @@ struct Owner {
     pending_input: PendingInputEvents,
     last_captured_through: Option<CaptureInstant>,
     engine: Option<Arc<TranscriptionEngine>>,
+    hotkey_remote: bool,
     /// When the stream last opened or reopened, while it is open.
     stream_opened_at: Option<Instant>,
     /// When the timeline last had a gap or the stream last failed.
@@ -353,6 +356,10 @@ impl DictationAudio {
     /// microphone at once rather than after the lab's linger window.
     pub fn set_away(&self, away: bool) {
         let _ = self.commands.send(Command::SetAway(away));
+    }
+
+    pub fn set_hotkey_remote(&self, remote: bool) {
+        let _ = self.commands.send(Command::SetHotkeyRemote(remote));
     }
 
     pub fn recognition_generation(&self) -> u64 {
@@ -645,6 +652,7 @@ impl Owner {
             pending_input,
             last_captured_through: None,
             engine,
+            hotkey_remote: false,
             stream_opened_at,
             discontinuity_at: None,
             stop_phrase: crate::dictation::stop_phrase::Detector::new(),
@@ -697,6 +705,7 @@ impl Owner {
 
     fn handle(&mut self, command: Command) -> bool {
         match command {
+            Command::SetHotkeyRemote(remote) => self.hotkey_remote = remote,
             Command::Start { at, kind, reply } => {
                 // Labs › Stop phrase: a new capture listens for the phrase
                 // from its own words.
@@ -1085,6 +1094,7 @@ impl Owner {
                         kind: CaptureKind::Hotkey
                     }
                 ) && self.capture.is_intentional()
+                    && !self.hotkey_remote
                     && let Some(engine) = &self.engine
                 {
                     self.capture.begin_stream(engine);

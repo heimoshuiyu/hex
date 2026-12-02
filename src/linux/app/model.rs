@@ -49,11 +49,40 @@ impl LinuxDesktopHost {
         })
     }
 
+    /// Whether listening can start: Console needs no local model, while
+    /// Local needs its saved model ready (or checked, below).
+    pub(super) fn transcription_ready(&self) -> bool {
+        crate::app_settings::remote_transcription_enabled(&self.settings)
+            || crate::desktop::onboarding::model_ready(&self.settings.transcription)
+    }
+
+    /// An explicit local model choice also selects Local as the speech
+    /// source. Save that first, so the running listener and the next launch
+    /// agree with the preparation.
+    pub(super) fn choose_local_source(&mut self) -> Result<()> {
+        if !crate::app_settings::remote_transcription_enabled(&self.settings) {
+            return Ok(());
+        }
+        let settings = super::save::save_with(|settings| {
+            settings.remote_transcription.backend =
+                crate::app_settings::RemoteTranscriptionBackend::Local;
+        })?;
+        self.adopt_settings(settings);
+        Ok(())
+    }
+
     /// Starts a preparation, or queues it behind the worker it supersedes so
     /// two models never load at once. A newer choice cancels a running swap
     /// and starts only once that load exits; a switch never cancels a
     /// download or check someone else started and is refused instead.
     pub(super) fn request_transcription(&mut self, request: PendingPreparation) -> Result<()> {
+        if crate::app_settings::remote_transcription_enabled(&self.settings) && request.automatic {
+            // Console is the selected source: an automatic keyboard or app
+            // switch would only load a local model nothing uses. Explicit
+            // choices, the model-switch shortcut included, save the Local
+            // backend first and so arrive with Console already deselected.
+            return Ok(());
+        }
         let definition = match crate::transcription::models::validate(&request.selection) {
             Ok(definition) => definition,
             // The row and the page say why instead of waiting on a download
@@ -186,6 +215,11 @@ impl LinuxDesktopHost {
         let Some(pending) = self.pending_preparation.take() else {
             return;
         };
+        // Console was selected while this waited; never load a local model
+        // behind its back.
+        if crate::app_settings::remote_transcription_enabled(&self.settings) {
+            return;
+        }
         match crate::transcription::models::validate(&pending.selection) {
             Ok(definition) => self.start_transcription(pending, definition),
             Err(error) => self.transcription_error = Some(format!("{error:#}")),
@@ -231,6 +265,13 @@ impl LinuxDesktopHost {
             return;
         }
         self.manual_choice();
+        // The swap shortcut asks for a local model explicitly: save Local
+        // before preparing it, and leave Console selected if that save fails.
+        if let Err(error) = self.choose_local_source() {
+            tracing::warn!(%error, "could not save the local speech model");
+            self.transcription_error = Some(format!("{error:#}"));
+            return;
+        }
         let request = PendingPreparation {
             selection: plan.to.clone(),
             installed_only: true,

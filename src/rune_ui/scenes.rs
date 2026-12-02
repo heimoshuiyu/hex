@@ -937,6 +937,25 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.unload_idle = true;
         ui.lab_store.group = Some(crate::labs::Feature::UnloadIdle.group());
     }),
+    ("mac-picker-console", |ui| {
+        *ui = mac_fixture();
+        picker::fixture(ui, None);
+        picker::console::fixture(ui);
+    }),
+    ("mac-picker-console-device", |ui| {
+        *ui = mac_fixture();
+        picker::fixture(ui, None);
+        picker::console::fixture_device(ui);
+    }),
+    ("mac-general-console", |ui| {
+        *ui = mac_fixture();
+        picker::console::fixture(ui);
+    }),
+    ("linux-picker-console", |ui| {
+        *ui = portal_fixture();
+        picker::fixture(ui, None);
+        picker::console::fixture(ui);
+    }),
     // Labs › Screenshots' card while on (macOS only: elsewhere the lab has
     // no row).
     ("mac-labs-screenshots", |ui| {

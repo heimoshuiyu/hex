@@ -323,6 +323,36 @@ pub(super) const KEYS: &[Key] = &[
         "Hex records these as you switch models",
     ),
     key(
+        "remote_transcription.backend",
+        Kind::Choice(&["local", "console"]),
+        "General's speech source: local (the default) or OpenCode Console",
+    ),
+    key(
+        "remote_transcription.console.provider_key",
+        Kind::Text,
+        "The Console provider key selected in General's speech model picker; empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.console.model_id",
+        Kind::Text,
+        "The Console model ID selected in General's speech model picker; empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.console.variant",
+        Kind::Text,
+        "The Console reasoning variant for that model; empty means the model's default",
+    ),
+    key(
+        "remote_transcription.include_screenshot",
+        Kind::Bool,
+        "Allow a screenshot in a Console transcription request; off by default",
+    ),
+    key(
+        "remote_transcription.include_clipboard",
+        Kind::Bool,
+        "Allow clipboard text in a Console transcription request; off by default",
+    ),
+    key(
         "vocabulary_boost",
         Kind::Choice(&["off", "light", "normal", "strong"]),
         "How readily transcription swaps heard words for a vocabulary term",

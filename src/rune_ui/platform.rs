@@ -70,6 +70,8 @@ pub(super) struct Capabilities {
     /// Labs › Transform typed text: run Output steps on text already typed in
     /// the focused field and replace it (Linux).
     pub(super) typed_text: bool,
+    /// Console dictation can capture the frontmost window without a picker.
+    pub(super) remote_screenshot: bool,
 }
 
 impl Capabilities {
@@ -90,6 +92,7 @@ impl Capabilities {
         keyboard_model_switching: true,
         app_model_switching: false,
         typed_text: true,
+        remote_screenshot: true,
     };
 
     pub(super) const MACOS: Self = Self {
@@ -109,6 +112,7 @@ impl Capabilities {
         keyboard_model_switching: true,
         app_model_switching: true,
         typed_text: false,
+        remote_screenshot: cfg!(hex_capture),
     };
 
     pub(super) const WINDOWS: Self = Self {
@@ -128,6 +132,7 @@ impl Capabilities {
         keyboard_model_switching: true,
         app_model_switching: true,
         typed_text: false,
+        remote_screenshot: true,
     };
 
     /// This OS's capabilities, with the rows its window host decides.
@@ -953,7 +958,7 @@ const DIFFERENCES: &[(&str, Difference)] = &[
 impl Capabilities {
     /// Every capability by name. Destructuring makes a new capability a
     /// compile error here until it is named.
-    pub(super) fn fields(self) -> [(&'static str, bool); 15] {
+    pub(super) fn fields(self) -> [(&'static str, bool); 16] {
         let Self {
             os: _,
             meetings,
@@ -971,6 +976,7 @@ impl Capabilities {
             keyboard_model_switching,
             app_model_switching,
             typed_text,
+            remote_screenshot,
         } = self;
         [
             ("meetings", meetings),
@@ -988,6 +994,7 @@ impl Capabilities {
             ("keyboard_model_switching", keyboard_model_switching),
             ("app_model_switching", app_model_switching),
             ("typed_text", typed_text),
+            ("remote_screenshot", remote_screenshot),
         ]
     }
 }

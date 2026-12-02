@@ -44,6 +44,7 @@ pub(super) use self::shortcuts::shortcut_rows;
 // The basics
 
 pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
+    let console = crate::app_settings::remote_transcription_enabled(&ui.settings);
     let model = transcription_models::definition(ui.settings.transcription.model);
     let mut rows = Vec::<CardRow>::new();
     if ui.records_shortcuts() {
@@ -122,7 +123,11 @@ pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
         p,
         "transcription-control",
         tr("Speech model"),
-        model.name.as_ref(),
+        if console {
+            "OpenCode Console"
+        } else {
+            model.name.as_ref()
+        },
         &rune_theme_opencode::icons::CHEVRON_RIGHT,
         super::picker::open,
     );
@@ -187,6 +192,10 @@ pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
             };
             (Some(description), controls.child(picker_button))
         }
+        (None, _) if console => (
+            Some((super::picker::console::general_summary(ui), p.muted())),
+            picker_button,
+        ),
         (None, _) => (s::transcription_status(ui, p), picker_button),
     };
 
@@ -234,6 +243,9 @@ pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
 /// Hex can't listen yet. Fixtures that name no installed models say nothing,
 /// so their rows never depend on this machine's models.
 pub(super) fn missing_model(ui: &Ui) -> Option<crate::desktop::onboarding::ModelProgress> {
+    if crate::app_settings::remote_transcription_enabled(&ui.settings) {
+        return None;
+    }
     if !ui.live() && ui.picker.installed.is_none() {
         return None;
     }
@@ -339,6 +351,9 @@ fn pause_browser_rows(ui: &Ui, p: Paint) -> Vec<El> {
 /// The model's languages as a quiet select, or the fallback note when
 /// switching to a single-language model changed the saved language.
 fn language_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
+    if crate::app_settings::remote_transcription_enabled(&ui.settings) {
+        return None;
+    }
     let selection = &ui.settings.transcription;
     let model = transcription_models::definition(selection.model);
     let current = transcription_models::language_name(&selection.language);
@@ -1305,6 +1320,21 @@ pub(super) fn pick_select(
     )
 }
 
+/// The kit listbox's inset around its widest label: 4+4 list padding, the
+/// row's 12+6 padding, its 8 point gap, and the 16 point check. The inline
+/// trigger's own 8+4+4+16 is smaller, so this covers both.
+const QUIET_SELECT_MENU_CHROME: f32 = 50.0;
+
+/// The width that fits every label of a quiet select, so an open menu can
+/// meet its trigger on both edges without truncating a choice.
+pub(super) fn quiet_select_width(p: Paint, labels: &[String]) -> f32 {
+    let widest = labels
+        .iter()
+        .map(|label| rune::text::measure(label, &[], p.k.ty.ui_medium, None).0)
+        .fold(0.0_f32, f32::max);
+    (widest + QUIET_SELECT_MENU_CHROME).ceil()
+}
+
 /// [`pick_select`] for rows made at run time, opened as `menu`. Labels are
 /// owned so a card can build them from its own choices.
 #[allow(clippy::too_many_arguments)]
@@ -1319,15 +1349,65 @@ pub(super) fn quiet_select(
     pick: impl Fn(&mut Ui, usize) + 'static,
     layer: &mut Vec<El>,
 ) -> El {
+    quiet_select_inner(ui, p, menu, key, name, labels, selected, pick, layer, None)
+}
+
+/// [`quiet_select`] whose open menu is `menu_width` points wide. The caller
+/// gives the trigger the same width, so the kit's BottomEnd placement meets
+/// the field on both sides.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn quiet_select_sized(
+    ui: &Ui,
+    p: Paint,
+    menu: Menu,
+    key: String,
+    name: &str,
+    labels: Vec<String>,
+    selected: usize,
+    pick: impl Fn(&mut Ui, usize) + 'static,
+    layer: &mut Vec<El>,
+    menu_width: f32,
+) -> El {
+    quiet_select_inner(
+        ui,
+        p,
+        menu,
+        key,
+        name,
+        labels,
+        selected,
+        pick,
+        layer,
+        Some(menu_width),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn quiet_select_inner(
+    ui: &Ui,
+    p: Paint,
+    menu: Menu,
+    key: String,
+    name: &str,
+    labels: Vec<String>,
+    selected: usize,
+    pick: impl Fn(&mut Ui, usize) + 'static,
+    layer: &mut Vec<El>,
+    menu_width: Option<f32>,
+) -> El {
     let choices = labels.clone();
     let pick = std::rc::Rc::new(pick);
     let current = labels.get(selected).cloned().unwrap_or_default();
     let open = ui.open == Some(menu);
-    Select::new(key.clone(), &labels)
+    let mut select = Select::new(key.clone(), &labels)
         .appearance(SelectAppearance::Inline)
         .current(labels.get(selected).map(String::as_str))
         .open(open)
-        .placement(Placement::BottomEnd)
+        .placement(Placement::BottomEnd);
+    if let Some(width) = menu_width {
+        select = select.menu_width(width);
+    }
+    select
         .on_close(|ui: &mut Ui| ui.open = None)
         .on_choose(move |ui: &mut Ui, value: &str, _: &mut rune::Tx| {
             ui.open = None;

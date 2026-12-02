@@ -47,6 +47,10 @@ Checks: `labs::web` (Rust, the JSON and which labs it leaves out),
 (`bun test`: links, meta, order). The site's build runs in the deploy only,
 not on pull requests; the live page is unverified until a deploy.
 
+OpenCode Console transcription is not a Lab: it is a first-class card in
+General's Speech model picker, with no `labs.*` switch. See
+[Dictation](dictation.md#opencode-console-transcription).
+
 ```ts
 Feature             Pane  Toggle (settings.json, hex settings)   On: what it does
 ├── Meetings (beta) yes   meetings.enabled                       Meetings joins the sidebar: call detection, recording, transcripts

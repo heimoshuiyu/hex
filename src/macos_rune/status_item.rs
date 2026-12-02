@@ -19,6 +19,11 @@ use crate::dictation::vocabulary::VocabularyEntry;
 use crate::transcription::models::{MODELS, TranscriptionModelId};
 use crate::transcription::preparation::PreparationStatus;
 
+mod console;
+mod menu_items;
+
+use menu_items::{action_item, add_item, plain_item};
+
 const IDLE_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/menubar-idle@2x.png");
 const RECORDING_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/menubar-recording@2x.png");
 const STATUS_ICON_POINTS: f64 = 18.0;
@@ -33,6 +38,8 @@ pub enum StatusItemAction {
     /// Labs › Vocabulary menu: the Vocabulary sheet alone.
     OpenVocabulary,
     SelectModel(TranscriptionModelId),
+    /// The Speech Model menu's OpenCode Console row.
+    SelectConsoleModel,
     CancelModelPreparation,
     PasteLast,
     /// Labs › Copy dictation audio: the newest kept recording as a file on
@@ -109,6 +116,11 @@ objc2::define_class!(
             if let Some(model) = model_from_tag(sender.tag()) {
                 let _ = self.ivars().actions.try_send(StatusItemAction::SelectModel(model));
             }
+        }
+
+        #[unsafe(method(selectConsoleModel:))]
+        fn select_console_model(&self, _sender: &AnyObject) {
+            let _ = self.ivars().actions.try_send(StatusItemAction::SelectConsoleModel);
         }
 
         #[unsafe(method(cancelModelPreparation:))]
@@ -601,6 +613,7 @@ struct StatusItemController {
     _menu: Retained<NSMenu>,
     target: Retained<StatusItemTarget>,
     model_items: Vec<(TranscriptionModelId, Retained<NSMenuItem>)>,
+    model_console: Retained<NSMenuItem>,
     model_empty: Retained<NSMenuItem>,
     model_preparing: Retained<NSMenuItem>,
     model_cancel: Retained<NSMenuItem>,
@@ -633,6 +646,8 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     models.setAutoenablesItems(false);
     let vocabulary = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Vocabulary"));
     vocabulary.setAutoenablesItems(false);
+    // General's Console card has no TranscriptionModelId: one row above them.
+    let model_console = console::install(&models, &target, mtm);
     let model_items = MODELS
         .iter()
         .enumerate()
@@ -784,6 +799,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
             _menu: menu,
             target,
             model_items,
+            model_console,
             model_empty,
             model_preparing,
             model_cancel,
@@ -802,47 +818,6 @@ fn status_bar_icon(png: &[u8], accessibility_description: &str) -> Result<Retain
     image.setTemplate(true);
     image.setAccessibilityDescription(Some(&NSString::from_str(accessibility_description)));
     Ok(image)
-}
-
-fn plain_item(title: &str, mtm: MainThreadMarker) -> Retained<NSMenuItem> {
-    unsafe {
-        NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str(title),
-            None,
-            &NSString::new(),
-        )
-    }
-}
-
-fn action_item(
-    target: &StatusItemTarget,
-    title: &str,
-    action: Sel,
-    mtm: MainThreadMarker,
-) -> Retained<NSMenuItem> {
-    let item = unsafe {
-        NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str(title),
-            Some(action),
-            &NSString::new(),
-        )
-    };
-    unsafe { item.setTarget(Some(target)) };
-    item
-}
-
-fn add_item(
-    menu: &NSMenu,
-    target: &StatusItemTarget,
-    title: &str,
-    action: Sel,
-    mtm: MainThreadMarker,
-) -> Retained<NSMenuItem> {
-    let item = action_item(target, title, action, mtm);
-    menu.addItem(&item);
-    item
 }
 
 fn model_from_tag(tag: isize) -> Option<TranscriptionModelId> {
@@ -866,6 +841,11 @@ pub fn update_transcription(settings: &AppSettings, status: &PreparationStatus) 
             settings,
             status.model.is_some(),
             crate::transcription::models::is_installed,
+        );
+        console::update(
+            &controller.model_console,
+            settings,
+            super::console_signed_in(),
         );
         for (model, item) in &controller.model_items {
             let entry = entries.iter().find(|entry| entry.model == *model);

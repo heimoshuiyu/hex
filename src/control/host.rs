@@ -233,11 +233,14 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
             models: super::model_infos(&settings.transcription),
         })),
         ControlCommand::ModelUse { model, language } => {
-            reply(use_model(host, &model, language.as_deref(), false))
+            reply(load().and_then(|settings| {
+                use_model(host, &settings, &model, language.as_deref(), false)
+            }))
         }
-        ControlCommand::ModelInstall { model, language } => {
-            reply(use_model(host, &model, language.as_deref(), true))
-        }
+        ControlCommand::ModelInstall { model, language } => reply(
+            load()
+                .and_then(|settings| use_model(host, &settings, &model, language.as_deref(), true)),
+        ),
         ControlCommand::ModelCancel => {
             reply(
                 host.state()
@@ -419,15 +422,22 @@ fn commit(
 /// first). Both switch once the model is ready.
 fn use_model(
     host: &dyn Host,
+    settings: &AppSettings,
     model: &str,
     language: Option<&str>,
     install: bool,
 ) -> Result<ControlReply, ControlError> {
-    let selection = super::model_selection(&load()?, model, language)?;
+    let selection = super::model_selection(settings, model, language)?;
     let definition = crate::transcription::models::definition(selection.model);
     let status = crate::transcription::readiness::readiness(&definition, &selection.language);
     let state = host.state()?;
-    if same_model(&state.settings.transcription, &selection) && status.ready {
+    // Console is a source of its own: the local pair it leaves saved may be
+    // this very one. An explicit choice still has to run, so the host saves
+    // Local and prepares the model; only Local itself skips work it has.
+    if !crate::app_settings::remote_transcription_enabled(&state.settings)
+        && same_model(&state.settings.transcription, &selection)
+        && status.ready
+    {
         return Ok(ControlReply::unchanged(format!(
             "{} ({}) is already in use",
             definition.name, selection.language
@@ -645,12 +655,14 @@ mod tests {
 
     #[derive(Default)]
     struct FakeHost {
+        settings: AppSettings,
         recording: bool,
         service: bool,
         pending_jobs: usize,
         unresponsive: bool,
         quits: Mutex<Vec<bool>>,
         dictations: Mutex<Vec<CaptureAction>>,
+        chosen: Mutex<Vec<TranscriptionSelection>>,
         history: Option<crate::history::History>,
         backend: Option<crate::transcription::SpeechBackend>,
     }
@@ -658,7 +670,7 @@ mod tests {
     impl Host for FakeHost {
         fn state(&self) -> Result<HostState, ControlError> {
             Ok(HostState {
-                settings: AppSettings::default(),
+                settings: self.settings.clone(),
                 listener: DesktopListenerSnapshot {
                     running: true,
                     warming: false,
@@ -726,7 +738,8 @@ mod tests {
         fn onboarding_reset(&self) -> ControlReply {
             ControlReply::done("Opened onboarding")
         }
-        fn choose_model(&self, _: TranscriptionSelection) -> Result<(), ControlError> {
+        fn choose_model(&self, selection: TranscriptionSelection) -> Result<(), ControlError> {
+            self.chosen.lock().unwrap().push(selection);
             Ok(())
         }
         fn model_switch(&self) -> Result<(), ControlError> {
@@ -831,6 +844,102 @@ mod tests {
                 "recording or a pending job refuses the switch"
             );
         }
+    }
+
+    /// An import is a model Hex can run, so a test reaches a ready pair
+    /// without downloading or loading anything.
+    fn imported_model(
+        directory: &std::path::Path,
+    ) -> crate::transcription::custom_models::CustomModelId {
+        use crate::transcription::gguf_header::TensorTypes;
+        use crate::transcription::gguf_header::tests::gguf;
+        let path = directory.join("fixture.gguf");
+        std::fs::write(
+            &path,
+            gguf(
+                &[
+                    ("general.architecture", "parakeet"),
+                    ("stt.variant", "tdt-0.6b-primeline"),
+                ],
+                &[("general.languages", &["en"])],
+                &[],
+                &[("encoder.weight", 8, 64)],
+            ),
+        )
+        .unwrap();
+        crate::transcription::custom_models::import_with_types(
+            &path,
+            None,
+            &std::sync::atomic::AtomicBool::new(false),
+            TensorTypes::STANDARD,
+        )
+        .unwrap()
+    }
+
+    /// Console can be the speech source while the ready local pair it leaves
+    /// saved is the one asked for: `hex model use` must still reach the
+    /// host's local choice, which saves Local and prepares the model, instead
+    /// of answering "already in use". Under Local the same pair keeps the
+    /// unchanged answer and starts nothing.
+    #[test]
+    fn console_still_uses_the_pair_the_saved_local_model_names() {
+        use crate::app_settings::{RemoteTranscriptionBackend, RemoteTranscriptionSettings};
+        use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
+
+        let directory =
+            std::env::temp_dir().join(format!("hex-control-model-use-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        crate::transcription::models::set_test_models_dir(Some(directory.clone()));
+        let imported = imported_model(&directory);
+        let id = TranscriptionModelId::Custom(imported);
+        let selection = TranscriptionSelection {
+            model: id,
+            language: "en".into(),
+        };
+        let local = AppSettings {
+            transcription: selection.clone(),
+            ..Default::default()
+        };
+        let host = FakeHost {
+            settings: local.clone(),
+            ..Default::default()
+        };
+        let reply = use_model(&host, &local, id.as_str(), Some("en"), false).unwrap();
+        assert!(
+            matches!(reply, ControlReply::Done { changed: false, .. }),
+            "{reply:?}"
+        );
+        assert!(
+            host.chosen.lock().unwrap().is_empty(),
+            "Local prepares nothing"
+        );
+
+        let console = AppSettings {
+            remote_transcription: RemoteTranscriptionSettings {
+                backend: RemoteTranscriptionBackend::Console,
+                ..Default::default()
+            },
+            ..local.clone()
+        };
+        let host = FakeHost {
+            settings: console.clone(),
+            ..Default::default()
+        };
+        let reply = use_model(&host, &console, id.as_str(), Some("en"), false).unwrap();
+        assert!(
+            matches!(reply, ControlReply::Done { changed: true, .. }),
+            "{reply:?}"
+        );
+        assert_eq!(
+            *host.chosen.lock().unwrap(),
+            [selection],
+            "Console reaches the host's local choice"
+        );
+
+        crate::transcription::custom_models::remove(imported).unwrap();
+        crate::transcription::models::set_test_models_dir(None);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

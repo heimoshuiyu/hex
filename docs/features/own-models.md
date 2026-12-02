@@ -291,6 +291,19 @@ Saved model ready? one check everywhere  // models::is_ready, model_ready
     when chosen
 ```
 
+With General's OpenCode Console card selected, listener start does not require
+a local model and the local engine starts parked; hotkey model
+preparation/reload stays out of the remote path. The retained local
+`transcription` selection does not become active or enter a new lifecycle.
+Optional X11, Sway 1.12+/river/wayfire/labwc, or KDE focused-window JPEGs are
+collected on the attachment worker, capped at 2 MiB and 1280 pixels on the
+long edge, and do not prepare or load a local model either. Choosing a local
+card selects it again. This does not change the readiness contract above for
+local dictation or local API consumers: those remain local and may
+prepare/load the selected model when used. With Console selected, Saved model
+ready means only a saved provider and model; the check reads no session or
+catalog.
+
 Observed: not run on Windows or macOS hardware. Checks:
 `transcription::models::tests::readiness_needs_the_pinned_files_verification_receipt`
 and

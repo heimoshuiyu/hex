@@ -160,9 +160,13 @@ Support>/hex/settings.json`; deterministic personal transcript transformations l
 - **Wayland & Linux boundaries ([`docs/linux.md`](docs/linux.md)):** Keep one general
   Wayland path (portals + `wl-copy` + `wtype`/RemoteDesktop; no compositor-specific code,
   raw input devices, or `uinput`, and XWayland only for the input-free HUD or explicit
-  `gnome-*` Labs while XWayland already runs). Bind all GlobalShortcuts in one session with
-  one `BindShortcuts` call (KDE wipes shortcuts on a second session) and never bind Escape
-  on the portal.
+  `gnome-*` Labs while XWayland already runs). The user-approved General Console
+  Screenshot opt-in is the only exception: focused-window X11, Sway 1.12+ and
+  compatible wlroots toplevel/image-copy protocols, and KWin ScreenShot2; GNOME
+  on Wayland, Hyprland, niri, and unknown Wayland desktops return Unsupported
+  with no portal or full-screen fallback. Bind all GlobalShortcuts in one
+  session with one `BindShortcuts` call (KDE wipes shortcuts on a second
+  session) and never bind Escape on the portal.
 - **Release & updater security boundary ([`docs/releasing.md`](docs/releasing.md),
   [`docs/windows-signing.md`](docs/windows-signing.md),
   [`docs/test-builds.md`](docs/test-builds.md)):** Build jobs run repository code with zero

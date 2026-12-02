@@ -15,7 +15,34 @@ the clipboard, and sends it to an OpenCode session with Scrawl's router
 (`crates/router`), run in Hex's process. Settings › Annotate (under Labs in
 the sidebar) holds its settings. Scrawl's capsule (switch chips, the
 on-screen picker, route chips) and its ink and laser overlay are Rune
-overlays. A capture's `summary.md` and the text pasted into an agent start
+overlays.
+
+Choosing OpenCode Console in General's Speech model picker does not reroute
+this narration: Annotate always uses the local speech engine. Console's
+separate optional frontmost-window attachment uses a quiet ScreenCaptureKit
+read on macOS, or the approved Linux X11, Sway 1.12+/river/wayfire/labwc,
+and KDE backends for one dictation, not an Annotate recording. The
+result is a memory-only JPEG of at most 2 MiB with a 1280-pixel long edge. On
+macOS, turning the Screenshot switch on uses the existing watched Screen
+Recording state; when it is Off, turning the switch on asks macOS once to
+register and prompt, and a denial leaves the switch on with the shared
+Screen Recording control, whose Allow opens System Settings with the guide. A
+grant made there appears in the watched read; one that needs a restart offers
+Restart Hex. GNOME on Wayland, Hyprland, niri, and unknown Wayland desktops
+return Unsupported; an X11 session uses the X11 path. Windows reads the focused
+window's first Windows.Graphics.Capture frame through its own one-shot CPU
+readback and resize, not the Annotate recorder's scaler. These dedicated
+backends never substitute Annotate's interactive portal recording or a
+full-screen image. Clipboard context is independent. Real Linux checks on
+2026-11-29 took window-sized JPEGs from headless Sway 1.12/wlroots 0.20.2,
+Xvfb + i3 X11, and KWin 6.7.5; KWin also enforced `NoAuthorized` without its
+desktop entry and proved the alpha unpremultiply path. A physical Sway
+XWayland BGR888 window reached Console with HTTP 200. KWin 6.8, other wlroots
+compositors, HiDPI/multi-output, and GNOME on Wayland remain outside this
+coverage; Linux clipboard and these screenshot paths are not a macOS result,
+and Windows has its own run listed in [windows.md](../windows.md).
+
+A capture's `summary.md` and the text pasted into an agent start
 with `[hex-annotate <clock> · <target> · <folder>]`; older captures say
 `[scrawl …]`.
 

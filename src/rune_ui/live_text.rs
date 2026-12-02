@@ -280,6 +280,7 @@ fn notifies_with(lab: bool, message: &str) -> bool {
 
 fn notifies(message: &str) -> bool {
     notifies_with(crate::labs::failure_notices(), message)
+        || message.starts_with("Remote transcription")
 }
 
 /// Shows `message` as a one-line notice beside the HUD for

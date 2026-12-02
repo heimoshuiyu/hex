@@ -73,9 +73,17 @@ in English and 24-hour ("14:30") in every other interface language.
 The [vocabulary](vocabulary.md) biases transcription toward names you list; its
 Labs › Vocabulary files toggle (off by default, every OS) imports terms from a
 CSV file into the Vocabulary sheet and exports the list as one.
-[Your own speech models](own-models.md) covers adding a GGUF file and using
-models another app already downloaded; its Labs › Smaller model files toggle
-(off by default, macOS) also accepts imports quantized to Q6_K, Q5_K, or Q4_K.
+[OpenCode Console transcription](dictation.md#opencode-console-transcription) is a
+first-class card in General's Speech model picker on every OS. Choosing it
+sends ordinary dictation (a shortcut or `hex dictation`) to the signed-in
+Console model, with independent clipboard and focused-window screenshot
+opt-ins (clipboard on every OS; screenshot on macOS, Windows, and Linux X11,
+Sway 1.12+/river/wayfire/labwc, and KDE); choosing a local card selects Local
+and prepares that local model instead. Meetings, Annotate, and the local
+API always stay local. [Your own speech models](own-models.md) covers adding a
+GGUF file and using models another app already downloaded; its Labs › Smaller
+model files toggle (off by default, macOS) also accepts imports quantized to
+Q6_K, Q5_K, or Q4_K.
 [Annotate](capture.md) (macOS, Linux,
 and Windows) records the screen while you draw and talk and sends it to an agent;
 its Labs › Agent tools for captures toggle (off by default, every OS) adds
@@ -411,7 +419,16 @@ Apple Speech is currently excluded from the desktop picker.
 
 ```ts
 General > Dictation > Speech model, then Language below it   // setup.language-select; every desktop root
-├── Speech model -> Picker: Compare, then every model; never changes the language
+├── Speech model -> Picker: OpenCode Console card, Compare, then every local model
+│   ├── OpenCode Console -> Use selects Console without changing the saved local
+│   │   pair; the card expands for device login/logout, provider/model catalog,
+│   │   Refresh models, Clipboard, and Screenshot (macOS, Windows, or Linux
+│   │   X11, Sway 1.12+/river/wayfire/labwc, and KDE; GNOME on Wayland,
+│   │   Hyprland, niri, and unknown Wayland desktops are Unsupported)
+│   │   Successful images are focused-window JPEGs, memory-only, at most 2 MiB
+│   │   with a 1280-pixel long edge
+│   ├── Console selected -> General names its model/account state; local cards do
+│   │   not read In use and Language is hidden; choosing any local card selects Local
 │   ├── Compare -> "Speech model for Japanese": three columns from the saved
 │   │   language's models, recommendations first; "{n} more models" -> every model
 │   ├── Every model -> the saved language's models, Your model files, then a fold
@@ -446,7 +463,9 @@ Checks: `the_picker_lists_every_model_with_the_language_s_recommendations_first`
 `browsing_the_picker_never_changes_the_language`,
 `changing_only_the_language_prepares_the_same_model_again`, and
 `settings_opens_the_picker_and_names_the_model_and_language_apart`. Scenes:
-`picker-japanese`, `picker-japanese-all`, `language-fallback`, `language-menu`. Fixture renders and
+`picker-japanese`, `picker-japanese-all`, `language-fallback`, `language-menu`,
+`mac-picker-console`, `mac-picker-console-device`, `mac-general-console`, and
+`linux-picker-console`. Fixture renders and
 recorded requests only; a live model switch with a fallback has not been
 observed. Apple Speech stays excluded, so its per-locale install through the
 Language row is unexercised.
@@ -528,6 +547,9 @@ inference reproduces the credit.
 
 ```ts
 Settings picker > Compare                 // setup.model-card; shared by every desktop root
+├── OpenCode Console card above the local comparison -> compact while Local is
+│   selected, and opening Compare starts no Console session or catalog read;
+│   expanded with its account, catalog, and context controls while active
 ├── Column head -> Role (Recommended, Fewest wrong words, Fastest, Most languages,
 │   Reads your vocabulary; from the catalog for the saved language), name, one-line blurb
 ├── Rows -> Wait when you stop (30 s ÷ realtime; "None" when it streams), Wrong
@@ -715,7 +737,13 @@ every interface language; its headings, buttons, and hints are translated.
 
 ```ts
 Menu bar > Speech Model                   // setup.quick-model-switch; macOS
+├── OpenCode Console -> signed in and model saved: ✓ selects it; local pair stays saved
+│   ├── From Local without both -> General's Console card, to sign in and pick one
+│   └── Console selected without both -> row stays enabled; choosing it
+│       opens General's Console card
 ├── Downloaded models -> Last selected language shown beside each model
+│   ├── ✓ on the local one while Local runs; while Console runs no local row is checked
+│   └── Choosing a local model saves Local first, then verifies and loads it
 ├── Choose -> Verify installed artifact -> Prewarm -> Save selection
 │   ├── Prewarm runs silence without the vocabulary prompt, so a term list
 │   │   can't be read back to Qwen3-ASR's token cap
@@ -732,12 +760,15 @@ Menu bar > Speech Model                   // setup.quick-model-switch; macOS
 └── Manage Models… -> Settings picker      // downloads; languages in the Language row
 ```
 
-The menu does not open Settings merely to switch models, download a missing model,
-or replace a corrupt artifact. Each model retains one last-used language/hints
-selection in `transcription_recents`; the current selection takes precedence.
-Older settings start with no remembered alternatives. Select an alternative's
-language in Settings' Language row once to establish it. No additional model is loaded at startup
-just to populate the menu, and the checkmark means selected, not live-worker readiness.
+The menu does not open Settings merely to switch local models, download a missing
+model, or replace a corrupt artifact; selecting Console without a saved sign-in
+and model opens General's Console card instead of selecting an unusable
+source. Each model retains one last-used language/hints selection in
+`transcription_recents`; the current selection takes precedence. Older
+settings start with no remembered alternatives. Select an alternative's
+language in Settings' Language row once to establish it. No additional model
+is loaded at startup just to populate the menu, and the checkmark means
+selected, not live-worker readiness.
 
 [transcription/preparation.rs](../../src/transcription/preparation.rs) is shared
 by Settings and the menu bar: one worker plus one replaceable pending choice.

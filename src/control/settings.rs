@@ -1291,6 +1291,8 @@ mod tests {
         let retention = get(&settings, "history_retention").unwrap();
         assert_eq!(retention[0].value, Value::String("week".into()));
         assert_eq!(retention[0].choices.len(), 5);
+        let variant = get(&settings, "remote_transcription.console.variant").unwrap();
+        assert_eq!(variant[0].value, Value::String(String::new()));
     }
 
     #[test]

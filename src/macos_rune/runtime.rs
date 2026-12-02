@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::app_settings::AppSettings;
+use crate::app_settings::{AppSettings, RemoteTranscriptionBackend};
 use crate::desktop::activity::{DesktopActivity, last_completed_at};
 use crate::desktop::events::EventReader;
 use crate::desktop::host::{
@@ -114,6 +114,21 @@ pub(super) fn same_model_and_language(
     left.model == right.model && left.language == right.language
 }
 
+/// Whether setup can carry on without the user. Console runs no local model,
+/// so it exempts only the model condition: the microphone and Accessibility
+/// still gate the shortcut and paste. A local selection also needs its model
+/// file. The launch window and the listener both decide with this.
+pub(super) fn launch_ready(settings: &AppSettings) -> bool {
+    if crate::app_settings::remote_transcription_enabled(settings) {
+        return crate::desktop::onboarding::SetupStatus {
+            transcription_model: true,
+            ..crate::desktop::onboarding::status_with_transcription_model(false)
+        }
+        .ready();
+    }
+    crate::desktop::onboarding::launch_ready(&settings.transcription)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum AutomaticSwitch {
     Keyboard,
@@ -153,16 +168,38 @@ impl Runtime {
         match request {
             Request::ChooseModel { model, language } => {
                 self.manual_choice();
+                // A model chosen in the picker or by `hex model install` is a
+                // local choice even while Console is selected: save Local
+                // first, and never start local work if that save fails.
+                if crate::app_settings::remote_transcription_enabled(&self.settings)
+                    && !self.save_backend(RemoteTranscriptionBackend::Local)
+                {
+                    return;
+                }
                 let selection = TranscriptionSelection { model, language };
                 self.start_preparation(selection, false);
             }
             Request::SelectInstalledModel(model) => {
                 self.reload_settings();
                 self.manual_choice();
-                self.start_preparation(self.settings.transcription_for_model(model), true);
+                // A local model chosen from the menu bar selects Local first,
+                // and never starts local work if that save fails.
+                if self.save_backend(RemoteTranscriptionBackend::Local) {
+                    self.start_preparation(self.settings.transcription_for_model(model), true);
+                }
+            }
+            Request::SelectConsoleModel => {
+                self.save_backend(RemoteTranscriptionBackend::Console);
             }
             Request::UseInstalledSelection(selection) => {
                 self.manual_choice();
+                // An explicit local choice selects Local even when it names
+                // the pair already saved under Console.
+                if crate::app_settings::remote_transcription_enabled(&self.settings)
+                    && !self.save_backend(RemoteTranscriptionBackend::Local)
+                {
+                    return;
+                }
                 // A saved file still needs its check even when the choice
                 // names it again; one with no file has nothing to load.
                 let same = same_model_and_language(&selection, &self.settings.transcription);
@@ -216,6 +253,36 @@ impl Runtime {
         }
     }
 
+    /// Saves the speech source chosen in General's cards or the menu bar,
+    /// keeping both saved model pairs. A failed save leaves the current
+    /// backend in place and shows the error where a failed model switch does.
+    fn save_backend(&mut self, backend: RemoteTranscriptionBackend) -> bool {
+        let mut settings = match AppSettings::load() {
+            Ok(settings) => settings,
+            Err(error) => {
+                tracing::warn!(%error, "could not load settings to save the speech source");
+                self.preparation.set_error(Some(format!("{error:#}")));
+                return false;
+            }
+        };
+        if settings.remote_transcription.backend == backend {
+            return true;
+        }
+        let base = settings.clone();
+        settings.remote_transcription.backend = backend;
+        match base.update(&settings) {
+            Ok(saved) => {
+                self.settings = saved;
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not save the speech source");
+                self.preparation.set_error(Some(format!("{error:#}")));
+                false
+            }
+        }
+    }
+
     fn manual_choice(&mut self) {
         self.keyboard_switcher.manual_choice();
         self.app_switcher.manual_choice();
@@ -227,6 +294,21 @@ impl Runtime {
     fn start_preparation(&mut self, selection: TranscriptionSelection, installed_only: bool) {
         self.pending_swap = None;
         self.preparation.start(selection, installed_only);
+    }
+
+    /// Starts an automatic (keyboard or app) preparation unless Console is
+    /// selected: Console runs no local model, so those switches neither load
+    /// one nor change the saved Local pair. Returns whether it started.
+    fn start_automatic_preparation(
+        &mut self,
+        selection: TranscriptionSelection,
+        installed_only: bool,
+    ) -> bool {
+        if crate::app_settings::remote_transcription_enabled(&self.settings) {
+            return false;
+        }
+        self.start_preparation(selection, installed_only);
+        true
     }
 
     fn supersede_automatic(&mut self) {
@@ -265,6 +347,14 @@ impl Runtime {
             return;
         }
         self.manual_choice();
+        // The swap shortcut asks for a local model explicitly: save Local
+        // before loading it, and leave the running Console source alone if
+        // that save fails.
+        if crate::app_settings::remote_transcription_enabled(&self.settings)
+            && !self.save_backend(RemoteTranscriptionBackend::Local)
+        {
+            return;
+        }
         self.pending_swap = Some(plan.other);
         self.preparation.start(plan.to, true);
         self.automatic_preparation = Some(AutomaticSwitch::Swap);
@@ -301,8 +391,14 @@ impl Runtime {
                 if self.automatic_preparation == Some(AutomaticSwitch::App) {
                     self.app_switcher.cancel_applying();
                 }
-                self.start_preparation(selection, true);
-                self.automatic_preparation = Some(AutomaticSwitch::Keyboard);
+                if self.start_automatic_preparation(selection, true) {
+                    self.automatic_preparation = Some(AutomaticSwitch::Keyboard);
+                } else {
+                    // Console runs no local model: settle the layout switch
+                    // without loading one or replacing the saved pair.
+                    self.keyboard_switcher.cancel_applying();
+                    self.pending_swap = None;
+                }
             } else {
                 // The debounced choice keeps the current model, but must
                 // still prevent an older manual preparation replacing it.
@@ -357,8 +453,11 @@ impl Runtime {
         if self.automatic_preparation == Some(AutomaticSwitch::Keyboard) {
             self.keyboard_switcher.cancel_applying();
         }
-        self.start_preparation(selection, true);
-        self.automatic_preparation = Some(AutomaticSwitch::App);
+        if self.start_automatic_preparation(selection, true) {
+            self.automatic_preparation = Some(AutomaticSwitch::App);
+        } else {
+            self.app_switcher.cancel_applying();
+        }
     }
 
     /// Reads the listener's newest events, bounded by `EventReader`'s
@@ -449,7 +548,7 @@ impl Runtime {
             }
         }
         if self.recognition_start.is_some()
-            && crate::desktop::onboarding::launch_ready(&self.settings.transcription)
+            && launch_ready(&self.settings)
             && let Some(start) = self.recognition_start.take()
         {
             let _ = start.try_send(());

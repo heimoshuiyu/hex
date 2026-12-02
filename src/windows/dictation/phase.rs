@@ -17,6 +17,7 @@ pub(super) struct PendingCapture {
     pub(super) flavour: DictationFlavour,
     pub(super) by_shortcut: bool,
     pub(super) return_to: Option<CaptureWindow>,
+    pub(super) remote: Option<crate::transcription::remote::RemoteCapture>,
 }
 
 /// An active dictation capture collecting audio from the microphone.
@@ -31,6 +32,7 @@ pub(super) struct ActiveCapture {
     pub(super) start_tone_played: bool,
     /// Labs › Stop phrase: this capture's detector, fresh for every capture.
     pub(super) stop_phrase: crate::dictation::stop_phrase::Detector,
+    pub(super) remote: Option<crate::transcription::remote::RemoteCapture>,
 }
 
 /// A release whose capture is still collecting its post-release tail.
@@ -45,6 +47,7 @@ pub(super) struct Finishing {
     pub(super) stop_phrase: Option<String>,
     /// The window in front when the capture started.
     pub(super) return_to: Option<CaptureWindow>,
+    pub(super) remote: Option<crate::transcription::remote::RemoteCapture>,
 }
 
 /// The shortcut/command capture's lifecycle on the Windows listener loop.
@@ -91,6 +94,7 @@ impl CapturePhase {
         return_to: Option<CaptureWindow>,
         feedback_started: bool,
         start_tone_played: bool,
+        remote: Option<crate::transcription::remote::RemoteCapture>,
     ) {
         *self = Self::Recording(ActiveCapture {
             flavour,
@@ -99,6 +103,7 @@ impl CapturePhase {
             feedback_started,
             start_tone_played,
             stop_phrase: crate::dictation::stop_phrase::Detector::new(),
+            remote,
         });
     }
 
@@ -107,11 +112,13 @@ impl CapturePhase {
         flavour: DictationFlavour,
         by_shortcut: bool,
         return_to: Option<CaptureWindow>,
+        remote: Option<crate::transcription::remote::RemoteCapture>,
     ) {
         *self = Self::Pending(PendingCapture {
             flavour,
             by_shortcut,
             return_to,
+            remote,
         });
     }
 
@@ -134,6 +141,7 @@ impl CapturePhase {
             feedback_started,
             start_tone_played: feedback_started,
             stop_phrase: crate::dictation::stop_phrase::Detector::new(),
+            remote: pending.remote,
         });
         Some(feedback_started)
     }
@@ -175,6 +183,7 @@ impl CapturePhase {
             flavour: active.flavour,
             by_shortcut: active.by_shortcut,
             return_to: active.return_to,
+            remote: active.remote,
         });
     }
 
@@ -226,7 +235,7 @@ mod tests {
         let window = Some(CaptureWindow::for_test(42, 7));
 
         // Cancel drops the active capture completely.
-        phase.begin_recording(DictationFlavour::Raw, true, window, true, true);
+        phase.begin_recording(DictationFlavour::Raw, true, window, true, true, None);
         let cancelled = phase.take_recording().expect("recording");
         assert_eq!(cancelled.return_to, window);
         assert!(cancelled.start_tone_played);
@@ -234,7 +243,7 @@ mod tests {
         assert!(phase.take_recording().is_none());
 
         // Finish moves return_to into Finishing and leaves Idle once taken.
-        phase.begin_recording(DictationFlavour::Normal, true, window, false, true);
+        phase.begin_recording(DictationFlavour::Normal, true, window, false, true, None);
         let active = phase.take_recording().expect("recording");
         let capture = DictationCapture::new(16_000);
         phase.enter_finishing(Finishing {
@@ -245,6 +254,7 @@ mod tests {
             by_shortcut: active.by_shortcut,
             stop_phrase: None,
             return_to: active.return_to,
+            remote: None,
         });
         assert!(phase.is_finishing());
         assert!(!phase.is_recording());
@@ -253,7 +263,7 @@ mod tests {
         assert!(phase.is_idle());
 
         // A later capture with no foreground window sees None, never the old window.
-        phase.begin_recording(DictationFlavour::Normal, true, None, false, false);
+        phase.begin_recording(DictationFlavour::Normal, true, None, false, false, None);
         let next = phase.take_recording().expect("recording");
         assert_eq!(next.return_to, None);
         assert!(!next.start_tone_played);
@@ -263,7 +273,14 @@ mod tests {
     fn rearming_tentative_recording_preserves_window_and_clears_tone() {
         let mut phase = CapturePhase::default();
         let window = Some(CaptureWindow::for_test(99, 12));
-        phase.begin_recording(DictationFlavour::TerminalPaste, true, window, true, true);
+        phase.begin_recording(
+            DictationFlavour::TerminalPaste,
+            true,
+            window,
+            true,
+            true,
+            None,
+        );
         phase.rearm_recording();
         assert!(phase.is_pending());
         assert!(!phase.is_recording());
@@ -278,7 +295,7 @@ mod tests {
         assert!(!active.start_tone_played);
 
         // Discarding a pending press clears it back to Idle.
-        phase.begin_pending(DictationFlavour::Normal, true, window);
+        phase.begin_pending(DictationFlavour::Normal, true, window, None);
         assert!(phase.take_pending());
         assert!(phase.is_idle());
         assert!(!phase.take_pending());
@@ -293,6 +310,7 @@ mod tests {
             by_shortcut: true,
             stop_phrase: None,
             return_to: window,
+            remote: None,
         }
     }
 
@@ -300,7 +318,7 @@ mod tests {
     fn a_chunk_promotes_only_a_pending_capture() {
         let mut phase = CapturePhase::default();
         let window = Some(CaptureWindow::for_test(7, 3));
-        phase.begin_recording(DictationFlavour::Normal, true, window, false, true);
+        phase.begin_recording(DictationFlavour::Normal, true, window, false, true, None);
         // The listener promotes on every chunk, a recording's included: the
         // capture must survive it.
         assert_eq!(phase.promote_pending(false), None);
@@ -314,7 +332,7 @@ mod tests {
     fn rearming_leaves_every_other_phase_alone() {
         let mut phase = CapturePhase::default();
         let window = Some(CaptureWindow::for_test(11, 5));
-        phase.begin_pending(DictationFlavour::Raw, true, window);
+        phase.begin_pending(DictationFlavour::Raw, true, window, None);
         phase.rearm_recording();
         assert!(phase.is_pending());
 

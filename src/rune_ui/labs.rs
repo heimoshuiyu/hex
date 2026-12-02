@@ -679,9 +679,17 @@ fn rows(ui: &Ui) -> Vec<Row> {
         note: live_text_note(ui),
         ..live_text
     });
-    rows.push(row(Feature::FasterLiveText, None));
+    let faster = row(Feature::FasterLiveText, None);
+    rows.push(Row {
+        note: remote_stream_note(ui),
+        ..faster
+    });
     rows.push(row(Feature::FailureNotices, None));
-    rows.push(row(Feature::StopPhrase, None));
+    let stop_phrase = row(Feature::StopPhrase, None);
+    rows.push(Row {
+        note: remote_stream_note(ui),
+        ..stop_phrase
+    });
     rows.push(row(Feature::ConfirmLongCancels, None));
     if caps.os == super::platform::Os::Linux && ui.platform.wayland {
         let live_typing = row(Feature::LiveTyping, Some(&KEYBOARD));
@@ -989,6 +997,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
 /// (which never streams). `None` when nothing known would stop it, and for an
 /// imported model, whose streaming is only known once it loads.
 fn live_text_note(ui: &Ui) -> Option<String> {
+    if let Some(note) = remote_stream_note(ui) {
+        return Some(note);
+    }
     let cpu_engine = ui.platform.caps.os == super::platform::Os::Linux
         && ui.settings.transcription_device == crate::app_settings::TranscriptionDevice::Cpu;
     live_text_note_for(
@@ -996,6 +1007,13 @@ fn live_text_note(ui: &Ui) -> Option<String> {
         &ui.settings.transcription.language,
         cpu_engine,
     )
+}
+
+fn remote_stream_note(ui: &Ui) -> Option<String> {
+    crate::app_settings::remote_transcription_enabled(&ui.settings).then(|| {
+        tr("Remote dictations finish as one clip; live words and Stop phrase need Local transcription")
+            .to_owned()
+    })
 }
 
 /// [`live_text_note`] over the model, language, and engine choice, so its

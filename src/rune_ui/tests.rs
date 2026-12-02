@@ -122,7 +122,7 @@ fn tap_option(rt: &mut Runtime<Ui>, index: usize) {
     let key = format!("option{index}");
     for _ in 0..400 {
         let option = element(rt, &key).rect;
-        let list = element(rt, "listbox").rect;
+        let list = open_listbox(rt).rect;
         let middle = option[1] + option[3] / 2.0;
         if middle > list[1] && middle < list[1] + list[3] {
             break;
@@ -1010,6 +1010,13 @@ fn element(rt: &Runtime<Ui>, key: &str) -> rune::ElementInfo {
         .into_iter()
         .find(|e| !e.exiting && (e.key.as_deref() == Some(key) || e.path.ends_with(&suffix)))
         .unwrap_or_else(|| panic!("no element {key}"))
+}
+
+fn open_listbox(rt: &Runtime<Ui>) -> rune::ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.role == "listbox")
+        .unwrap_or_else(|| panic!("no open listbox"))
 }
 
 /// The sidebar's items, top to bottom, with their drawn rects.
@@ -2980,6 +2987,177 @@ fn the_transcription_picker_asks_the_service_for_a_model() {
 }
 
 #[test]
+fn console_and_local_cards_share_one_selection_without_replacing_the_local_model() {
+    let mut rt = runtime("picker", true, PANE_SIZE);
+    let retained = rt.state.settings.transcription.clone();
+    tap(&mut rt, "console-use");
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        crate::app_settings::RemoteTranscriptionBackend::Console
+    );
+    assert_eq!(rt.state.settings.transcription, retained);
+    assert!(sent(&rt).is_empty(), "Console starts no local preparation");
+    rt.invalidate();
+    settle(&mut rt);
+    let shown = texts(&rt);
+    assert_eq!(
+        shown.iter().filter(|text| *text == "In use").count(),
+        1,
+        "only the Console card is active: {shown:?}"
+    );
+
+    let local = crate::transcription::models::definition(retained.model);
+    picker::choose(&mut rt.state, &local);
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        crate::app_settings::RemoteTranscriptionBackend::Local
+    );
+    assert_eq!(rt.state.settings.transcription, retained);
+}
+
+#[test]
+fn a_local_picker_keeps_console_to_a_compact_entry() {
+    let rt = runtime("picker", false, PANE_SIZE);
+    assert!(rt.find("console-card").is_some());
+    assert!(rt.find("console-use").is_some());
+    assert!(rt.find("console-account").is_none());
+    assert!(rt.find("console-model-trigger").is_none());
+    assert!(rt.find("remote-include-clipboard").is_none());
+    let shown = texts(&rt);
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text.contains("OpenCode Console model for dictation")),
+        "no marketing paragraph: {shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|text| matches!(text.as_str(), "Checking…" | "Signed in" | "Signed out")),
+        "no account state while Local dictates: {shown:?}"
+    );
+}
+
+#[test]
+fn general_names_the_console_model_and_account_instead_of_the_retained_local_model() {
+    let rt = runtime("mac-general-console", true, PANE_SIZE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"OpenCode Console".to_owned()), "{shown:?}");
+    assert!(
+        shown.contains(&"audio-vision · Signed in".to_owned()),
+        "{shown:?}"
+    );
+    assert!(rt.find("transcription-language").is_none());
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text.contains("No speech model installed")),
+        "Console must not surface a retained local model's readiness: {shown:?}"
+    );
+}
+
+#[test]
+fn console_screenshot_control_follows_platform_capability() {
+    let mac = runtime("mac-picker-console", true, PANE_SIZE);
+    assert!(mac.find("remote-include-screenshot").is_some());
+    assert!(mac.find("screenshot-unsupported").is_none());
+    let linux = runtime("linux-picker-console", true, PANE_SIZE);
+    assert!(linux.find("remote-include-screenshot").is_some());
+    assert!(linux.find("screenshot-support").is_some());
+    assert!(linux.find("screenshot-unsupported").is_none());
+    assert!(linux.find("remote-include-clipboard").is_some());
+}
+
+#[test]
+fn console_catalog_and_choices_stay_inside_the_general_picker() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    tap(&mut rt, "console-model-trigger");
+    assert_eq!(rt.state.open, Some(Menu::Pick("console-model")));
+    tap_option(&mut rt, 1);
+    assert_eq!(
+        rt.state.settings.remote_transcription.console.provider_key,
+        "opencode"
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.console.model_id,
+        "audio-general"
+    );
+    tap(&mut rt, "remote-include-clipboard");
+    assert!(rt.state.settings.remote_transcription.include_clipboard);
+}
+
+#[test]
+fn the_console_model_menu_matches_its_trigger() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    crate::rune_ui::picker::console::fixture_long(&mut rt.state);
+    rt.invalidate();
+    settle(&mut rt);
+
+    let trigger = element(&rt, "console-model-trigger").rect;
+    tap(&mut rt, "console-model-trigger");
+    let menu = open_listbox(&rt).rect;
+    assert!(
+        (menu[0] - trigger[0]).abs() < 0.5,
+        "left edges: menu={menu:?} trigger={trigger:?}"
+    );
+    assert!(
+        (menu[2] - trigger[2]).abs() < 0.5,
+        "widths: menu={menu:?} trigger={trigger:?}"
+    );
+    assert!(
+        menu[2] > 220.0,
+        "a long model name must not fall to the kit's 160 pt menu floor: {menu:?}"
+    );
+}
+
+#[test]
+fn the_console_variant_row_saves_clears_and_keeps_a_stale_choice() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    assert_eq!(
+        a11y_value(&rt, "console-variant-trigger").as_deref(),
+        Some("Default")
+    );
+    tap(&mut rt, "console-variant-trigger");
+    tap_option(&mut rt, 3);
+    assert_eq!(
+        rt.state.settings.remote_transcription.console.variant,
+        "high"
+    );
+
+    // Switching the model clears the effort for it.
+    tap(&mut rt, "console-model-trigger");
+    tap_option(&mut rt, 1);
+    assert_eq!(rt.state.settings.remote_transcription.console.variant, "");
+    assert_eq!(
+        a11y_value(&rt, "console-variant-trigger").as_deref(),
+        Some("Default"),
+        "a model without efforts still offers Default"
+    );
+
+    // A saved ID this catalog lacks still shows as itself, never Default.
+    rt.state.settings.remote_transcription.console.model_id = "audio-vision".into();
+    rt.state.settings.remote_transcription.console.variant = "ultra".into();
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(
+        a11y_value(&rt, "console-variant-trigger").as_deref(),
+        Some("ultra")
+    );
+    tap(&mut rt, "console-variant-trigger");
+    tap_option(&mut rt, 0);
+    assert_eq!(rt.state.settings.remote_transcription.console.variant, "");
+
+    rt.state.settings.remote_transcription.console.model_id = "audio-general".into();
+    rt.state.settings.remote_transcription.console.variant = "high".into();
+    rt.invalidate();
+    settle(&mut rt);
+    scroll_into_view(&mut rt, "remote-include-screenshot", "model-scroll");
+    tap(&mut rt, "remote-include-screenshot");
+    assert_eq!(rt.state.settings.remote_transcription.console.model_id, "");
+    assert_eq!(rt.state.settings.remote_transcription.console.variant, "");
+}
+
+#[test]
 fn choosing_the_selected_installed_but_unchecked_model_checks_it() {
     use crate::transcription::models::{self, ModelRuntime};
 
@@ -3163,7 +3341,7 @@ fn the_language_menu_opens_on_its_chosen_language() {
     .position(|code| *code == "fr")
     .unwrap();
     let row = element(&rt, &format!("option{french}")).rect;
-    let list = element(&rt, "listbox").rect;
+    let list = open_listbox(&rt).rect;
     assert!(
         row[1] >= list[1] - 0.5 && row[1] + row[3] <= list[1] + list[3] + 0.5,
         "row {row:?} outside list {list:?}"
@@ -4367,6 +4545,10 @@ fn goldens() {
             "mac-labs",
             "mac-labs-link",
             "mac-labs-yolo-mode",
+            "mac-picker-console",
+            "mac-picker-console-device",
+            "mac-general-console",
+            "linux-picker-console",
             "output",
             "modes",
             "modes-picker",
