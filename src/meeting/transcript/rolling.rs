@@ -182,21 +182,30 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
             self.last_covered_ms = Some(view.covered_ms);
 
             let temporary = self.directory.join(format!("{ROLLING_FILE}.tmp"));
-            let mut file = BufWriter::new(File::create(&temporary)?);
-            set_owner_only(&temporary, false)?;
-            serde_json::to_writer(
-                &mut file,
-                &RollingLine::Coverage {
-                    covered_ms: view.covered_ms,
-                },
-            )?;
-            file.write_all(b"\n")?;
-            for entry in &self.last_named_entries {
-                serde_json::to_writer(&mut file, entry)?;
+            let written = (|| -> Result<()> {
+                let mut file = BufWriter::new(File::create(&temporary)?);
+                set_owner_only(&temporary, false)?;
+                serde_json::to_writer(
+                    &mut file,
+                    &RollingLine::Coverage {
+                        covered_ms: view.covered_ms,
+                    },
+                )?;
                 file.write_all(b"\n")?;
+                for entry in &self.last_named_entries {
+                    serde_json::to_writer(&mut file, entry)?;
+                    file.write_all(b"\n")?;
+                }
+                file.flush()?;
+                Ok(())
+            })();
+            if let Err(error) = written.and_then(|()| {
+                crate::durable::rename_atomic(&temporary, &self.directory.join(ROLLING_FILE))
+                    .map_err(Into::into)
+            }) {
+                let _ = fs::remove_file(&temporary);
+                return Err(error);
             }
-            file.flush()?;
-            fs::rename(&temporary, self.directory.join(ROLLING_FILE))?;
             #[cfg(test)]
             {
                 self.snapshots_written += 1;
