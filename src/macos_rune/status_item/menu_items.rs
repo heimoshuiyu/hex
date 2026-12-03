@@ -1,5 +1,6 @@
 //! The NSMenuItem constructors the status item's menus are built from.
 
+use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2_app_kit::{NSMenu, NSMenuItem};
