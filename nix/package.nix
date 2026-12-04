@@ -121,8 +121,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
       ../packaging
       # The Annotate skill the CLI reads into its instructions.
       ../skills
-      # The iOS cleaner's instructions, compared by a test.
+      # The iOS cleaner's instructions and Core ML loaders, compared by tests.
       ../ios/HEXMobile/TranscriptCleanup.swift
+      ../ios/HEXMobile/CleanupV2/CleanupV2Engine.swift
+      ../ios/HEXShared/Formatting/CleanupTagger.swift
       # The iOS cleanup tagger's vocabulary and fixtures: Rust tests run the
       # desktop cleanup against them.
       ../ios/HEXKeyboard/CleanupTagger/HexCleanupTaggerVocab.txt
@@ -265,7 +267,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   dontUseCmakeConfigure = true;
   env = buildEnv;
-  # Desktop and installed-model tests are #[ignore]; run the remaining suite.
+  # Desktop, installed-model, and wall-clock timing tests are #[ignore]; run the
+  # remaining suite.
   doCheck = true;
   # Hex's suite keeps process-global state (the lab switches, a model download
   # in flight), while CI and `scripts/check` run nextest, which isolates each

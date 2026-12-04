@@ -269,6 +269,8 @@
     <string name="fast_taps_detail">Reads quick taps with more room around each key. Tunes itself from the autocorrections you undo and the fixes you pick, on this phone.</string>
     <string name="letter_spaces">Letters over the space bar as spaces</string>
     <string name="letter_spaces_detail">A letter tapped just above the space bar can be the space you missed, even several times in one word</string>
+    <string name="shifted_words">Whole word one key off</string>
+    <string name="shifted_words_detail">A word typed with your whole hand one key to the side can still be read as the word you meant</string>
     <string name="adaptive_touch">Adaptive touch</string>
     <string name="adaptive_touch_detail">Learns where you tap each key. Stays on this phone and keeps averages, never what you type.</string>
     <string name="adaptive_touch_learning">Learning: %1$d of %2$d taps</string>
@@ -295,6 +297,10 @@
     <string name="key_click_volume">Key click volume</string>
     <string name="key_click_volume_detail">Plays the key click at the level you set instead of the phone’s. Follows Touch sounds</string>
     <string name="key_click_volume_percent">%1$d%%</string>
+    <string name="key_vibration">Keypress vibration strength</string>
+    <string name="key_vibration_detail">Vibrates keypresses at the strength you set instead of the phone’s. Follows Haptics and touch feedback</string>
+    <string name="key_vibration_unsupported">This phone can’t change vibration strength, so keys keep the default tap</string>
+    <string name="key_vibration_percent">%1$d%%</string>
     <!-- Labs › Keyboard › Key colors, iPhone Hex's words. -->
     <string name="key_colors">Key colors</string>
     <string name="key_color">Color</string>

@@ -246,6 +246,7 @@ pub fn listen(
         release.press,
         dictation_worker.engine(),
     )?;
+    release = warm_release.reconcile(&input, release);
     #[cfg(hex_capture)]
     let mut capture_host =
         crate::capture_host::CaptureHost::start(dictation_worker.engine(), &capture_environment);
@@ -1154,6 +1155,17 @@ pub fn listen(
                 DictationAudioEvent::StopPhrase { phrase, .. } => {
                     stop_phrase::finish(
                         phrase,
+                        &mut hotkeys,
+                        &input,
+                        &dictation_worker,
+                        &mut context,
+                        &mut events,
+                        indicator,
+                        release.capture,
+                    )?;
+                }
+                DictationAudioEvent::MaxDuration { .. } => {
+                    stop_phrase::finish_at_limit(
                         &mut hotkeys,
                         &input,
                         &dictation_worker,

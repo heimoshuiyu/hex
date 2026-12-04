@@ -8,6 +8,10 @@
 //!   two-speaker `A -> B` handover (`90.9%` of handoff entries), it snaps the
 //!   cut to the inter-word pause or clause mark nearest the calibrated floor
 //!   switch and emits two `TranscriptEntry` lines.
+//! - When word timings are absent (`Qwen3-ASR`, `Whisper`, `Cohere`),
+//!   [`floor_wordless_handoff`] and [`split_text_at_handoff`] propose a clause
+//!   or sentence split within `f +- 0.28` of the floor switch for opposing-pair
+//!   `CAM++` acoustic verification in `voiceprints`.
 //! - When transcription already ended `A`'s sentence with `.?!` and `B` began
 //!   within `300 ms`, `SteadyWindow`'s `+-750 ms` margin across that sentence
 //!   seam no longer discards both complete sentences.
@@ -17,12 +21,15 @@
 //!   backchannels by a second person inside `A`'s floor stay `Them` without
 //!   acoustic verification.
 
-use super::calibrate::{Calibration, Timing};
-use super::evidence::{Evidence, Interval, ParticipantKey};
+use super::calibrate::Calibration;
+#[cfg(test)]
+use super::evidence::Evidence;
+use super::evidence::{Interval, ParticipantKey};
 use super::floor::{Floor, POLL_MS, Roster, State};
+use super::prepared::PreparedEvidence;
 use super::resolve::{
     Attribution, CONTINUOUS_GAP_MS, STEADY_MARGIN_MS, Said, Strictness, TAIL_SILENCE_MS, Why,
-    WhyNot, each_word,
+    WhyNot, each_word_prepared,
 };
 use crate::meeting::entry::WordTiming;
 use crate::meeting::{MeetingSource, TranscriptEntry};
@@ -33,8 +40,8 @@ const PUNCT_CUT_BONUS_MS: i64 = 250;
 struct RemoteLine {
     entry_index: usize,
     entry: TranscriptEntry,
-    words: Vec<WordTiming>,
-    native: bool,
+    intervals: Vec<Interval>,
+    native_words: Option<Vec<WordTiming>>,
     said: Vec<Said>,
 }
 
@@ -48,15 +55,16 @@ pub(super) fn resolve_entries(
     evidence: &[Evidence],
     calibration: Calibration,
 ) -> (Vec<TranscriptEntry>, Vec<Attribution>) {
+    let mut prepared = PreparedEvidence::from_slice(evidence);
     let (out_entries, _, attributions) =
-        resolve_entries_with_words(entries, entry_words, evidence, calibration);
+        resolve_entries_prepared(entries, entry_words, &mut prepared, calibration);
     (out_entries, attributions)
 }
 
-pub(super) fn resolve_entries_with_words(
+pub(super) fn resolve_entries_prepared(
     entries: &[TranscriptEntry],
     entry_words: &[Vec<WordTiming>],
-    evidence: &[Evidence],
+    prepared: &mut PreparedEvidence,
     calibration: Calibration,
 ) -> (Vec<TranscriptEntry>, Vec<Vec<WordTiming>>, Vec<Attribution>) {
     let mut remote_lines = Vec::new();
@@ -69,65 +77,60 @@ pub(super) fn resolve_entries_with_words(
             .get(index)
             .filter(|words| !words.is_empty())
             .cloned();
-        let (words, native) = match native_words {
-            Some(words) => (words, true),
-            None => (proportional_words(entry), false),
+        let intervals = match &native_words {
+            Some(words) => words
+                .iter()
+                .map(|word| Interval::new(word.start_ms, word.end_ms))
+                .collect(),
+            None => proportional_intervals(entry),
         };
-        for word in &words {
-            flat_intervals.push(Interval::new(word.start_ms, word.end_ms));
-        }
+        flat_intervals.extend_from_slice(&intervals);
         remote_lines.push(RemoteLine {
             entry_index: index,
             entry: entry.clone(),
-            words,
-            native,
+            intervals,
+            native_words,
             said: Vec::new(),
         });
     }
 
-    let flat_said = each_word(
+    let flat_said = each_word_prepared(
         &flat_intervals,
-        evidence,
+        prepared,
         calibration,
         Strictness::default(),
     );
     let mut cursor = 0;
     for line in &mut remote_lines {
-        let len = line.words.len();
+        let len = line.intervals.len();
         line.said
             .extend_from_slice(&flat_said[cursor..cursor + len]);
         cursor += len;
     }
 
-    let roster = Roster::of(evidence);
-    let floors = calibration.timing().and_then(|timing| {
-        roster
-            .only_remote()
-            .is_none()
-            .then(|| refine_remote_lines(&mut remote_lines, evidence, &roster, timing))
-    });
+    let use_floors = calibration
+        .timing()
+        .filter(|_| prepared.roster.only_remote().is_none());
+    if let Some(timing) = use_floors {
+        let roster = prepared.roster.clone();
+        let trim_ms = timing.release_tail_ms.saturating_sub(POLL_MS);
+        let (heard, raw_heard, _, _) = prepared.heard_pair(timing.onset_lag_ms, trim_ms);
+        refine_remote_lines(&mut remote_lines, heard, raw_heard, &roster);
+        return rebuild_entries_and_attributions(entries, remote_lines, Some((heard, raw_heard)));
+    }
 
-    rebuild_entries_and_attributions(
-        entries,
-        remote_lines,
-        floors.as_ref().map(|(heard, raw)| (heard, raw)),
-    )
+    rebuild_entries_and_attributions(entries, remote_lines, None)
 }
 
 fn refine_remote_lines(
     lines: &mut [RemoteLine],
-    evidence: &[Evidence],
+    heard: &Floor,
+    raw_heard: &Floor,
     roster: &Roster,
-    timing: Timing,
-) -> (Floor, Floor) {
-    let seen = Floor::seen(evidence, roster);
-    let trim_ms = timing.release_tail_ms.saturating_sub(POLL_MS);
-    let heard = seen.heard(timing.onset_lag_ms, trim_ms);
-    let raw_heard = seen.heard(timing.onset_lag_ms, 0);
-
+) {
     for index in 0..lines.len().saturating_sub(1) {
         let (head, tail) = lines.split_at_mut(index + 1);
-        preserve_sentence_seam(&mut head[index], &mut tail[0], &heard);
+        preserve_sentence_seam(&mut head[index], &mut tail[0], heard);
     }
 
     for index in 0..lines.len() {
@@ -144,13 +147,12 @@ fn refine_remote_lines(
         });
         preserve_entry_tail(
             &mut lines[index],
-            &heard,
-            &raw_heard,
+            heard,
+            raw_heard,
             roster,
             (silence_before, silence_after),
         );
     }
-    (heard, raw_heard)
 }
 
 fn is_corrected(said: Said) -> bool {
@@ -207,8 +209,8 @@ fn preserve_sentence_seam(left: &mut RemoteLine, right: &mut RemoteLine, heard: 
         let core_clean = !heard
             .within(left.entry.start_ms, core_to)
             .any(|state| state.against(*a));
-        let words_clean = left.words.iter().zip(&left.said).all(|(word, said)| {
-            let mid = Interval::new(word.start_ms, word.end_ms).middle_ms();
+        let words_clean = left.intervals.iter().zip(&left.said).all(|(word, said)| {
+            let mid = word.middle_ms();
             matches!(said, Said::By(who, _) if *who == *a)
                 || (*said == Said::ByNobody(WhyNot::FloorChanged)
                     && left.entry.end_ms.saturating_sub(mid) <= STEADY_MARGIN_MS + POLL_MS)
@@ -229,8 +231,8 @@ fn preserve_sentence_seam(left: &mut RemoteLine, right: &mut RemoteLine, heard: 
         let core_clean = !heard
             .within(core_from, right.entry.end_ms)
             .any(|state| state.against(*b));
-        let words_clean = right.words.iter().zip(&right.said).all(|(word, said)| {
-            let mid = Interval::new(word.start_ms, word.end_ms).middle_ms();
+        let words_clean = right.intervals.iter().zip(&right.said).all(|(word, said)| {
+            let mid = word.middle_ms();
             matches!(said, Said::By(who, _) if *who == *b)
                 || (matches!(
                     said,
@@ -293,24 +295,23 @@ fn preserve_entry_tail(
         .iter()
         .rposition(|said| matches!(said, Said::By(other, _) if *other == *who))
         .unwrap_or(first_by);
-    let first_mid =
-        Interval::new(line.words[first_by].start_ms, line.words[first_by].end_ms).middle_ms();
-    let all_theirs = line
-        .words
-        .iter()
-        .zip(&line.said)
-        .enumerate()
-        .all(|(index, (word, said))| {
-            if matches!(said, Said::By(other, _) if *other == *who) {
-                return true;
-            }
-            let mid = Interval::new(word.start_ms, word.end_ms).middle_ms();
-            let state = heard.at(mid);
-            (index > last_by && state == State::Tail(*who))
-                || (index < first_by
-                    && state == State::Nobody
-                    && first_mid.saturating_sub(mid) <= POLL_MS)
-        });
+    let first_mid = line.intervals[first_by].middle_ms();
+    let all_theirs =
+        line.intervals
+            .iter()
+            .zip(&line.said)
+            .enumerate()
+            .all(|(index, (word, said))| {
+                if matches!(said, Said::By(other, _) if *other == *who) {
+                    return true;
+                }
+                let mid = word.middle_ms();
+                let state = heard.at(mid);
+                (index > last_by && state == State::Tail(*who))
+                    || (index < first_by
+                        && state == State::Nobody
+                        && first_mid.saturating_sub(mid) <= POLL_MS)
+            });
     if all_theirs {
         line.said.fill(Said::By(*who, Why::HeldFloor));
     }
@@ -324,7 +325,8 @@ fn try_split_handoff(
     silence_after_ms: u64,
 ) -> Option<[SplitHalf; 2]> {
     let (heard, raw_heard) = floors?;
-    if !line.native || line.words.len() < 2 || line.said.iter().copied().any(is_corrected) {
+    let words = line.native_words.as_deref()?;
+    if words.len() < 2 || line.said.iter().copied().any(is_corrected) {
         return None;
     }
     let assigned = unique_speakers(&line.said);
@@ -336,85 +338,35 @@ fn try_split_handoff(
         line.entry.start_ms,
         line.entry.end_ms.max(line.entry.start_ms),
     );
-    let mut order: Vec<ParticipantKey> = Vec::new();
-    let push_who = |order: &mut Vec<ParticipantKey>, who: ParticipantKey| {
-        if order.last() != Some(&who) {
-            order.push(who);
-        }
-    };
-    for (start, end, state) in raw_heard.stretches() {
-        if start >= to_ms as i64 || end <= from_ms as i64 {
-            continue;
-        }
-        match state {
-            State::Unknown(_) => return None,
-            State::Held(who) | State::Onset(who) | State::Tail(who) => push_who(&mut order, who),
-            State::Handover(from, to) => {
-                push_who(&mut order, from);
-                push_who(&mut order, to);
-            }
-            State::Nobody => {}
-        }
-    }
-    let [first_speaker, second_speaker] = order.as_slice() else {
-        return None;
-    };
-    if first_speaker == second_speaker {
-        return None;
-    }
+    let (first_speaker, second_speaker, _) =
+        two_speaker_floor_order((from_ms, to_ms), (heard, raw_heard))?;
     // Never contradict any word already attributed by SteadyWindow.
     for item in &line.said {
         if let Said::By(who, _) = item
-            && *who != *first_speaker
-            && *who != *second_speaker
+            && *who != first_speaker
+            && *who != second_speaker
         {
             return None;
         }
     }
-    let guard_from = from_ms.saturating_sub(POLL_MS);
-    let guard_to = to_ms + POLL_MS;
-    let third_speaker = |state: State| match state {
-        State::Held(other) | State::Onset(other) | State::Tail(other) => {
-            other != *first_speaker && other != *second_speaker
-        }
-        State::Handover(from, to) => {
-            (from != *first_speaker && from != *second_speaker)
-                || (to != *first_speaker && to != *second_speaker)
-        }
-        State::Nobody | State::Unknown(_) => false,
-    };
-    if heard.within(guard_from, guard_to).any(third_speaker) {
-        return None;
-    }
-
-    let held_end = |floor: &Floor, who: ParticipantKey| {
-        floor
-            .stretches()
-            .filter(|(s, e, st)| {
-                *st == State::Held(who) && *s <= to_ms as i64 && *e > guard_from as i64
-            })
-            .map(|(_, e, _)| e)
-            .max()
-    };
-    let held_start = |floor: &Floor, who: ParticipantKey, after: i64| {
-        floor
-            .stretches()
-            .filter(|(s, e, st)| {
-                *st == State::Held(who)
-                    && *s <= guard_to as i64
-                    && *e > from_ms as i64
-                    && *e > after
-            })
-            .map(|(s, _, _)| s)
-            .min()
-    };
+    let (guard_from, guard_to) = (from_ms.saturating_sub(POLL_MS), to_ms + POLL_MS);
 
     // Both speakers must genuinely hold the floor (>= 2 consecutive polls) on raw_heard.
-    let raw_a_end = held_end(raw_heard, *first_speaker)?;
-    let raw_b_start = held_start(raw_heard, *second_speaker, raw_a_end - POLL_MS as i64)?;
+    let raw_a_end = held_end_in(raw_heard, (guard_from, to_ms), first_speaker)?;
+    let raw_b_start = held_start_after(
+        raw_heard,
+        (from_ms, guard_to),
+        second_speaker,
+        raw_a_end - POLL_MS as i64,
+    )?;
     // On the trimmed floor, at least one speaker holds inside the entry or silence follows B.
-    let a_end = held_end(heard, *first_speaker).unwrap_or(raw_a_end);
-    let b_start = match held_start(heard, *second_speaker, a_end - POLL_MS as i64) {
+    let a_end = held_end_in(heard, (guard_from, to_ms), first_speaker).unwrap_or(raw_a_end);
+    let b_start = match held_start_after(
+        heard,
+        (from_ms, guard_to),
+        second_speaker,
+        a_end - POLL_MS as i64,
+    ) {
         Some(start) => start,
         None if silence_after_ms >= TAIL_SILENCE_MS => raw_b_start,
         None => return None,
@@ -429,9 +381,9 @@ fn try_split_handoff(
     let clamped_b = b_start.clamp(from_ms as i64, to_ms as i64) as u64;
     let target_ms = clamped_a / 2 + clamped_b / 2;
 
-    let first_word_mid = Interval::new(line.words[0].start_ms, line.words[0].end_ms).middle_ms();
-    let last_word_mid =
-        Interval::new(line.words.last()?.start_ms, line.words.last()?.end_ms).middle_ms();
+    let first_word_mid = words[0].start_ms / 2 + words[0].end_ms / 2;
+    let last_w = words.last()?;
+    let last_word_mid = last_w.start_ms / 2 + last_w.end_ms / 2;
     if first_word_mid >= clamped_b.max(target_ms) || last_word_mid <= clamped_a.min(target_ms) {
         return None;
     }
@@ -439,24 +391,24 @@ fn try_split_handoff(
     let min_cut = line
         .said
         .iter()
-        .rposition(|s| matches!(s, Said::By(w, _) if *w == *first_speaker))
+        .rposition(|s| matches!(s, Said::By(w, _) if *w == first_speaker))
         .map_or(1, |idx| idx + 1);
     let max_cut = line
         .said
         .iter()
-        .position(|s| matches!(s, Said::By(w, _) if *w == *second_speaker))
-        .unwrap_or(line.words.len() - 1);
-    if min_cut > max_cut || max_cut >= line.words.len() {
+        .position(|s| matches!(s, Said::By(w, _) if *w == second_speaker))
+        .unwrap_or(words.len() - 1);
+    if min_cut > max_cut || max_cut >= words.len() {
         return None;
     }
 
     let cut = best_word_cut(
-        &line.words,
+        words,
         min_cut..=max_cut,
         target_ms,
         STEADY_MARGIN_MS + POLL_MS,
     )?;
-    let (left_entry, right_entry) = split_entries_at_cut(&line.words, cut);
+    let (left_entry, right_entry) = split_entries_at_cut(words, cut);
     let spans_for = |slice: &[WordTiming], who: ParticipantKey| {
         slice
             .iter()
@@ -468,7 +420,7 @@ fn try_split_handoff(
             })
             .collect::<Vec<_>>()
     };
-    let mut left_spans = spans_for(&line.words[..cut], *first_speaker);
+    let mut left_spans = spans_for(&words[..cut], first_speaker);
     if let Some((last_span, _)) = left_spans.last_mut()
         && last_span.end_ms() > right_entry.start_ms
     {
@@ -478,11 +430,11 @@ fn try_split_handoff(
         );
     }
     Some([
-        (left_entry, line.words[..cut].to_vec(), left_spans),
+        (left_entry, words[..cut].to_vec(), left_spans),
         (
             right_entry,
-            line.words[cut..].to_vec(),
-            spans_for(&line.words[cut..], *second_speaker),
+            words[cut..].to_vec(),
+            spans_for(&words[cut..], second_speaker),
         ),
     ])
 }
@@ -572,15 +524,11 @@ fn rebuild_entries_and_attributions(
                 out_words.push(right.1);
                 word_attributions.extend(right.2);
             } else {
-                for (word, &said) in remote.words.iter().zip(&remote.said) {
-                    word_attributions.push((Interval::new(word.start_ms, word.end_ms), said));
+                for (&span, &said) in remote.intervals.iter().zip(&remote.said) {
+                    word_attributions.push((span, said));
                 }
                 out_entries.push(remote.entry.clone());
-                out_words.push(if remote.native {
-                    remote.words.clone()
-                } else {
-                    Vec::new()
-                });
+                out_words.push(remote.native_words.clone().unwrap_or_default());
             }
         } else {
             out_entries.push(entry.clone());
@@ -605,41 +553,316 @@ fn rebuild_entries_and_attributions(
     (out_entries, out_words, attributions)
 }
 
-/// Character-proportional word intervals when native word timings are absent.
-pub(super) fn proportional_words(line: &TranscriptEntry) -> Vec<WordTiming> {
-    let parts = line.text.split_whitespace().collect::<Vec<_>>();
-    let lengths = parts
-        .iter()
-        .map(|word| word.chars().count() as u64 + 1)
-        .collect::<Vec<_>>();
-    let whole: u64 = lengths.iter().sum();
+/// Zero-allocation character-proportional intervals when word text is unneeded.
+fn proportional_intervals(line: &TranscriptEntry) -> Vec<Interval> {
+    let mut whole = 0_u64;
+    let mut count = 0_usize;
+    for word in line.text.split_whitespace() {
+        whole += word.chars().count() as u64 + 1;
+        count += 1;
+    }
     let (start_ms, end_ms) = (line.start_ms, line.end_ms.max(line.start_ms));
     if whole == 0 {
-        return vec![WordTiming {
-            start_ms,
-            end_ms,
-            text: String::new(),
-        }];
+        return vec![Interval::new(start_ms, end_ms)];
     }
     let at = |said: u64| start_ms + (end_ms - start_ms) * said / whole;
-    let mut said = 0;
-    parts
-        .into_iter()
-        .zip(lengths)
-        .map(|(part, length)| {
-            let word = WordTiming {
-                start_ms: at(said),
-                end_ms: at(said + length),
-                text: part.to_owned(),
+    let mut out = Vec::with_capacity(count);
+    let mut said = 0_u64;
+    for word in line.text.split_whitespace() {
+        let len = word.chars().count() as u64 + 1;
+        out.push(Interval::new(at(said), at(said + len)));
+        said += len;
+    }
+    out
+}
+
+/// Maximum character-fraction distance from a calibrated `A -> B` floor switch
+/// within which an untimed turn may snap to a sentence or clause boundary.
+pub(super) const WORDLESS_HANDOFF_WINDOW: f64 = 0.28;
+/// Fractional preference favoring `.?!` sentence marks over `,;:` clause marks.
+const SENTENCE_PUNCT_PREFERENCE: f64 = 0.12;
+/// Minimum voiced duration required on each side of an untimed speaker split.
+pub(super) const MIN_HANDOFF_HALF_MS: u64 = 350;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct WordlessHandoff {
+    pub(super) first_speaker: ParticipantKey,
+    pub(super) second_speaker: ParticipantKey,
+    pub(super) switch_ms: u64,
+}
+
+fn two_speaker_floor_order(
+    (from_ms, to_ms): (u64, u64),
+    (heard, raw_heard): (&Floor, &Floor),
+) -> Option<(ParticipantKey, ParticipantKey, Option<u64>)> {
+    let mut order: Vec<ParticipantKey> = Vec::new();
+    let mut handover_mid = None;
+    let push_who = |order: &mut Vec<ParticipantKey>, who: ParticipantKey| {
+        if order.last() != Some(&who) {
+            order.push(who);
+        }
+    };
+    for (start, end, state) in raw_heard.stretches_within(from_ms, to_ms) {
+        if start >= to_ms as i64 || end <= from_ms as i64 {
+            continue;
+        }
+        match state {
+            State::Unknown(_) => return None,
+            State::Held(who) | State::Onset(who) | State::Tail(who) => push_who(&mut order, who),
+            State::Handover(from, to) => {
+                push_who(&mut order, from);
+                push_who(&mut order, to);
+                let (s, e) = (
+                    start.max(from_ms as i64) as u64,
+                    end.min(to_ms as i64) as u64,
+                );
+                handover_mid = Some(s / 2 + e / 2);
+            }
+            State::Nobody => {}
+        }
+    }
+    let [a, b] = *order.as_slice() else {
+        return None;
+    };
+    if a == b {
+        return None;
+    }
+    let third = |st: State| match st {
+        State::Held(o) | State::Onset(o) | State::Tail(o) => o != a && o != b,
+        State::Handover(x, y) => (x != a && x != b) || (y != a && y != b),
+        State::Nobody | State::Unknown(_) => false,
+    };
+    (!heard
+        .within(from_ms.saturating_sub(POLL_MS), to_ms + POLL_MS)
+        .any(third))
+    .then_some((a, b, handover_mid))
+}
+
+fn held_end_in(floor: &Floor, (from_ms, to_ms): (u64, u64), who: ParticipantKey) -> Option<i64> {
+    floor
+        .stretches_within(from_ms, to_ms)
+        .filter(|(_, _, st)| *st == State::Held(who))
+        .map(|(_, e, _)| e)
+        .max()
+}
+
+fn held_start_after(
+    floor: &Floor,
+    (from_ms, to_ms): (u64, u64),
+    who: ParticipantKey,
+    after: i64,
+) -> Option<i64> {
+    floor
+        .stretches_within(from_ms, to_ms)
+        .filter(|(_, e, st)| *st == State::Held(who) && *e > after)
+        .map(|(s, _, _)| s)
+        .min()
+}
+
+/// Detects a clean sequential `A -> B` (`A != B`) floor transition inside an
+/// untimed remote turn without third-speaker or `Unknown` stretches.
+pub(super) fn floor_wordless_handoff(
+    entry: &TranscriptEntry,
+    (heard, raw_heard): (&Floor, &Floor),
+    silence_after_ms: u64,
+) -> Option<WordlessHandoff> {
+    let (from_ms, to_ms) = (entry.start_ms, entry.end_ms);
+    if to_ms.saturating_sub(from_ms) < 2 * MIN_HANDOFF_HALF_MS {
+        return None;
+    }
+    let (first_speaker, second_speaker, handover_mid) =
+        two_speaker_floor_order((from_ms, to_ms), (heard, raw_heard))?;
+    let (guard_from, guard_to) = (from_ms.saturating_sub(POLL_MS), to_ms + POLL_MS);
+
+    let switch_ms = if let Some(raw_a_end) =
+        held_end_in(raw_heard, (guard_from, to_ms), first_speaker)
+        && let Some(raw_b_start) = held_start_after(
+            raw_heard,
+            (from_ms, guard_to),
+            second_speaker,
+            raw_a_end - POLL_MS as i64,
+        ) {
+        let a_end = held_end_in(heard, (guard_from, to_ms), first_speaker).unwrap_or(raw_a_end);
+        let b_start = match held_start_after(
+            heard,
+            (from_ms, guard_to),
+            second_speaker,
+            a_end - POLL_MS as i64,
+        ) {
+            Some(start) => start,
+            None if silence_after_ms >= TAIL_SILENCE_MS || raw_b_start < to_ms as i64 => {
+                raw_b_start
+            }
+            None => return None,
+        };
+        if b_start < a_end - POLL_MS as i64
+            || (b_start - a_end) > 4 * (POLL_MS as i64)
+            || b_start >= to_ms as i64
+            || a_end <= from_ms as i64
+        {
+            return None;
+        }
+        let clamped_a = a_end.clamp(from_ms as i64, to_ms as i64) as u64;
+        let clamped_b = b_start.clamp(from_ms as i64, to_ms as i64) as u64;
+        clamped_a / 2 + clamped_b / 2
+    } else {
+        handover_mid?
+    };
+
+    (switch_ms > from_ms && switch_ms < to_ms).then_some(WordlessHandoff {
+        first_speaker,
+        second_speaker,
+        switch_ms,
+    })
+}
+
+/// Snaps `switch_fraction` (`0.0..1.0`) to the nearest clean sentence (`.?!`
+/// preferred) or clause (`,;:`) boundary within `switch_fraction +- 0.28`,
+/// guaranteeing non-empty spoken text on both halves.
+pub(super) fn split_text_at_handoff(text: &str, switch_fraction: f64) -> Option<(String, String)> {
+    if !(0.0..1.0).contains(&switch_fraction) {
+        return None;
+    }
+    let trimmed = text.trim();
+    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    let total_chars = chars.len();
+    if total_chars < 4 {
+        return None;
+    }
+    let is_sentence_mark = |c: char| matches!(c, '.' | '?' | '!' | '…' | '。' | '？' | '！');
+    let is_clause_mark = |c: char| matches!(c, ',' | ';' | ':' | '，' | '；' | '：');
+    let is_cjk_mark = |c: char| matches!(c, '。' | '？' | '！' | '，' | '；' | '：');
+    let is_closing = |c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '\u{201d}' | '\u{2019}' | ')' | ']' | '」' | '』' | '）' | '】'
+        )
+    };
+
+    let mut best: Option<(f64, f64, usize)> = None;
+    for i in 0..total_chars {
+        let ch = chars[i].1;
+        let is_sentence = is_sentence_mark(ch);
+        if !is_sentence && !is_clause_mark(ch) {
+            continue;
+        }
+        // Evaluate multi-mark runs (`...`, `?!`) once at their trailing mark.
+        if is_sentence && i + 1 < total_chars && is_sentence_mark(chars[i + 1].1) {
+            continue;
+        }
+        let multi_dot = ch == '.' && i > 0 && chars[i - 1].1 == '.';
+        if matches!(ch, '.' | ',' | ':')
+            && i > 0
+            && i + 1 < total_chars
+            && chars[i - 1].1.is_ascii_digit()
+            && chars[i + 1].1.is_ascii_digit()
+        {
+            continue;
+        }
+        if ch == '.' && !multi_dot && is_abbreviation_dot(&chars, i) {
+            continue;
+        }
+
+        let mut close_i = i;
+        while close_i + 1 < total_chars && is_closing(chars[close_i + 1].1) {
+            close_i += 1;
+        }
+        if close_i + 1 >= total_chars {
+            continue;
+        }
+        if !is_cjk_mark(ch) && !chars[close_i + 1].1.is_whitespace() {
+            continue;
+        }
+
+        let cut_byte = chars[close_i + 1].0;
+        let left = trimmed[..cut_byte].trim_end();
+        let right = trimmed[cut_byte..].trim_start();
+        if !left.chars().any(char::is_alphanumeric) || !right.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+
+        let char_frac = (close_i + 1) as f64 / total_chars as f64;
+        let dist = (char_frac - switch_fraction).abs();
+        if dist > WORDLESS_HANDOFF_WINDOW + 1e-9 {
+            continue;
+        }
+        let cost = dist
+            - if is_sentence {
+                SENTENCE_PUNCT_PREFERENCE
+            } else {
+                0.0
             };
-            said += length;
-            word
-        })
-        .collect()
+        if best.is_none_or(|(b_cost, b_dist, _)| {
+            cost < b_cost - 1e-9 || ((cost - b_cost).abs() <= 1e-9 && dist < b_dist)
+        }) {
+            best = Some((cost, dist, cut_byte));
+        }
+    }
+
+    let (_, _, cut_byte) = best?;
+    Some((
+        trimmed[..cut_byte].trim_end().to_owned(),
+        trimmed[cut_byte..].trim_start().to_owned(),
+    ))
+}
+
+fn is_abbreviation_dot(chars: &[(usize, char)], dot_idx: usize) -> bool {
+    let is_delim = |c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'');
+    let start = chars[..dot_idx]
+        .iter()
+        .rposition(|&(_, c)| is_delim(c))
+        .map_or(0, |idx| idx + 1);
+    if start == dot_idx {
+        return true;
+    }
+    let token: String = chars[start..dot_idx].iter().map(|&(_, c)| c).collect();
+    token.contains('.')
+        || (token.len() == 1 && token.chars().all(|c| c.is_ascii_uppercase()))
+        || matches!(
+            token.to_ascii_lowercase().as_str(),
+            "mr" | "mrs" | "ms" | "dr" | "prof" | "sr" | "jr" | "vs" | "etc" | "fig"
+        )
 }
 
 #[cfg(test)]
+pub(super) use tests::proportional_words;
+
+#[cfg(test)]
 mod tests {
+    /// Character-proportional word intervals when native word timings are absent.
+    pub(in crate::meeting::speakers) fn proportional_words(
+        line: &TranscriptEntry,
+    ) -> Vec<WordTiming> {
+        let parts = line.text.split_whitespace().collect::<Vec<_>>();
+        let lengths = parts
+            .iter()
+            .map(|word| word.chars().count() as u64 + 1)
+            .collect::<Vec<_>>();
+        let whole: u64 = lengths.iter().sum();
+        let (start_ms, end_ms) = (line.start_ms, line.end_ms.max(line.start_ms));
+        if whole == 0 {
+            return vec![WordTiming {
+                start_ms,
+                end_ms,
+                text: String::new(),
+            }];
+        }
+        let at = |said: u64| start_ms + (end_ms - start_ms) * said / whole;
+        let mut said = 0;
+        parts
+            .into_iter()
+            .zip(lengths)
+            .map(|(part, length)| {
+                let word = WordTiming {
+                    start_ms: at(said),
+                    end_ms: at(said + length),
+                    text: part.to_owned(),
+                };
+                said += length;
+                word
+            })
+            .collect()
+    }
     use super::*;
     use crate::meeting::Labels;
     use crate::meeting::speakers::SpeakerName;
@@ -814,5 +1037,94 @@ mod tests {
             .map(|e| labels.of(e).as_str())
             .collect::<Vec<_>>();
         assert_eq!(shown, ["Speaker A", "Speaker B"]);
+    }
+
+    #[test]
+    fn wordless_text_snap_prefers_sentence_marks_within_window_and_rejects_distant_or_unpunctuated()
+    {
+        let turn = "That makes total sense! By the way, we should check the build.";
+        assert_eq!(
+            split_text_at_handoff(turn, 0.45),
+            Some((
+                "That makes total sense!".to_owned(),
+                "By the way, we should check the build.".to_owned(),
+            ))
+        );
+        // Even at f = 0.50 (closer to `,` at 0.565 than `!` at 0.371), sentence `.?!` wins.
+        assert_eq!(
+            split_text_at_handoff(turn, 0.50),
+            Some((
+                "That makes total sense!".to_owned(),
+                "By the way, we should check the build.".to_owned(),
+            ))
+        );
+        // Clause fallback (`,` / `;` / `:`) when no sentence mark exists inside `f +- 0.28`.
+        assert_eq!(
+            split_text_at_handoff(
+                "Yeah that sounds right, we should check the build tomorrow.",
+                0.45,
+            ),
+            Some((
+                "Yeah that sounds right,".to_owned(),
+                "we should check the build tomorrow.".to_owned(),
+            ))
+        );
+        // Rejects decimals, ratios, abbreviations, unpunctuated interiors, and marks outside `f +- 0.28`.
+        assert_eq!(
+            split_text_at_handoff(
+                "We checked v3.5 at 10:30 with Dr. Smith before reviewing the deployment logs.",
+                0.45,
+            ),
+            None
+        );
+        assert_eq!(
+            split_text_at_handoff(
+                "Agreed! Now we should check every single build target across the workspace tomorrow.",
+                0.55,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn floor_wordless_handoff_detects_clean_switch_and_rejects_blips_or_three_speakers() {
+        let ev_switch = huddle_looks(10_000, |at_ms| match at_ms {
+            1_500..=5_000 => Some(2),
+            5_500..=9_500 => Some(3),
+            _ => None,
+        });
+        let roster = Roster::of(&ev_switch);
+        let seen = Floor::seen(&ev_switch, &roster);
+        let (heard, raw_heard) = (seen.heard(500, 500), seen.heard(500, 0));
+        let entry = TranscriptEntry::new(
+            MeetingSource::System,
+            1_000,
+            9_000,
+            "That makes total sense! By the way, we should check the build.",
+        );
+        assert_eq!(
+            floor_wordless_handoff(&entry, (&heard, &raw_heard), 1_000),
+            Some(WordlessHandoff {
+                first_speaker: key(2),
+                second_speaker: key(3),
+                switch_ms: 4_750,
+            })
+        );
+
+        // `A -> B -> A` blip (`order.len() == 3`) is rejected.
+        let ev_blip = huddle_looks(10_000, |at_ms| match at_ms {
+            4_500 => Some(3),
+            1_500..=9_500 => Some(2),
+            _ => None,
+        });
+        let seen_blip = Floor::seen(&ev_blip, &roster);
+        assert_eq!(
+            floor_wordless_handoff(
+                &entry,
+                (&seen_blip.heard(500, 500), &seen_blip.heard(500, 0)),
+                1_000,
+            ),
+            None
+        );
     }
 }

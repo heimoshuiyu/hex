@@ -13,10 +13,12 @@
 //! ever touch `speakers.ndjson`, `manifest.json`, logs, or disk.
 
 mod bank;
+mod cache;
 mod gates;
 #[cfg(test)]
 mod tests;
 mod wav;
+mod wordless;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,18 +26,30 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::calibrate::{Calibration, Timing};
 use super::campplus::{CampPlus, Embedding};
-use super::evidence::{Evidence, Interval, ParticipantKey};
-use super::fbank::{FbankExtractor, SignalStats};
-use super::floor::{Floor, POLL_MS, Roster, State};
-use super::names::name_lines;
-use super::resolve::{Attribution, CONTINUOUS_GAP_MS, Said, Why, WhyNot};
+#[cfg(test)]
+use super::evidence::Evidence;
+use super::evidence::{Interval, ParticipantKey};
+use super::floor::{Floor, POLL_MS};
+use super::names::{AttributionIndex, name_lines_prepared};
+use super::prepared::PreparedEvidence;
+use super::resolve::{Attribution, Said, Why};
 use crate::meeting::entry::WordTiming;
 use crate::meeting::{MeetingSource, TranscriptEntry};
 use bank::{VoiceBank, enroll_bank};
 #[cfg(test)]
-use gates::decide_unnamed_speaker;
-use gates::{LocalOverlapIndex, UtteranceSignals, decide_unnamed_speaker_with_signals};
+use cache::MAX_CACHED_SPANS;
+pub(super) use cache::{CarriedVoiceBank, SessionVoiceCache};
+use cache::{ScoreCacheKey, SplitCacheKey, split_signature};
+#[cfg(test)]
+use gates::{
+    LocalOverlapIndex, confirm_handoff_half, decide_unnamed_speaker, dominant_floor_holder,
+};
+use gates::{
+    UtteranceSignals, corrected_spans, decide_sandwich_speaker,
+    decide_unnamed_speaker_with_signals, has_conflicting_speaker, merge_voice_attributions,
+};
 use wav::WavSpanReader;
+use wordless::{clear_split_conflicts, try_floor_wordless_handoff};
 
 /// Hard floor below which neutral zero-ring vocalizations abstain unless
 /// VAD-bounded voiced context confirms >= 750 ms of consistent speech.
@@ -51,8 +65,6 @@ const SLIDE_WINDOW_MS: u64 = 1_400;
 const SHORT_SLIDE_WINDOW_MS: u64 = 800;
 const SLIDE_HOP_MS: u64 = 350;
 const SHORT_SLIDE_HOP_MS: u64 = 100;
-/// Maximum cached span embeddings per session before evicting the older half.
-const MAX_CACHED_SPANS: usize = 8_192;
 
 /// Process-wide singleton holding the compiled `CampPlus` ONNX plan once loaded
 /// (model weights only, zero user data).
@@ -80,96 +92,11 @@ fn shared_embedder(model_path: &Path) -> Option<Arc<CampPlus>> {
     }
 }
 
-/// Ephemeral per-meeting memo of `(start_ms, end_ms, short_padded)` clip
-/// embeddings and last healthy `VoiceBank` used inside `LiveNames`. Dropped
-/// and zeroized as soon as the meeting ends.
-#[derive(Default)]
-pub(super) struct SessionVoiceCache {
-    directory: Option<PathBuf>,
-    spans: HashMap<(u64, u64, bool), (Embedding, SignalStats)>,
-    last_bank: Option<VoiceBank>,
-}
-
-impl Drop for SessionVoiceCache {
-    fn drop(&mut self) {
-        self.spans.clear();
-        self.last_bank = None;
-    }
-}
-
-impl SessionVoiceCache {
-    fn reset_for(&mut self, directory: &Path) {
-        if self.directory.as_deref() != Some(directory) {
-            self.spans.clear();
-            self.last_bank = None;
-            self.directory = Some(directory.to_path_buf());
-        }
-    }
-
-    fn insert_bounded(&mut self, key: (u64, u64, bool), value: (Embedding, SignalStats)) {
-        if self.spans.len() >= MAX_CACHED_SPANS {
-            let mut starts: Vec<u64> = self.spans.keys().map(|&(s, _, _)| s).collect();
-            starts.sort_unstable();
-            let cutoff = starts[starts.len() / 2];
-            self.spans.retain(|&(s, _, _), _| s > cutoff);
-            if self.spans.len() >= MAX_CACHED_SPANS {
-                self.spans.clear();
-            }
-        }
-        self.spans.insert(key, value);
-    }
-
-    fn embed_span(
-        &mut self,
-        embedder: &CampPlus,
-        wav: &mut WavSpanReader,
-        start_ms: u64,
-        end_ms: u64,
-    ) -> Option<(Embedding, SignalStats)> {
-        if let Some(cached) = self.spans.get(&(start_ms, end_ms, false)) {
-            return Some(cached.clone());
-        }
-        let (slice, complete) = wav.read_range_ms(start_ms, end_ms)?;
-        if slice.len() <= 400 {
-            return None;
-        }
-        let stats = FbankExtractor::signal_stats(&slice);
-        let emb = embedder.embed(&slice)?;
-        let value = (emb, stats);
-        if complete {
-            self.insert_bounded((start_ms, end_ms, false), value.clone());
-        }
-        Some(value)
-    }
-
-    fn embed_short_padded(
-        &mut self,
-        embedder: &CampPlus,
-        wav: &mut WavSpanReader,
-        start_ms: u64,
-        end_ms: u64,
-    ) -> Option<(Embedding, SignalStats)> {
-        if let Some(cached) = self.spans.get(&(start_ms, end_ms, true)) {
-            return Some(cached.clone());
-        }
-        let (slice, complete) = wav.read_range_ms(start_ms, end_ms)?;
-        if slice.len() <= 400 {
-            return None;
-        }
-        let stats = FbankExtractor::signal_stats(&slice);
-        let emb = embedder.embed_short_padded(&slice)?;
-        let value = (emb, stats);
-        if complete {
-            self.insert_bounded((start_ms, end_ms, true), value.clone());
-        }
-        Some(value)
-    }
-}
-
 /// Refines Phase 1 speaker attributions using ephemeral in-RAM voiceprints
 /// bootstrapped from clean AX-attributed solo turns on `<directory>/system.wav`.
+#[cfg(test)]
 pub(super) fn refine_with_voiceprints(
-    (directory, model_path): (&Path, &Path),
+    dir_and_model: (&Path, &Path),
     entries: Vec<TranscriptEntry>,
     entry_words: &[Vec<WordTiming>],
     attributions: Vec<Attribution>,
@@ -177,8 +104,31 @@ pub(super) fn refine_with_voiceprints(
     calibration: Calibration,
     cache: &mut SessionVoiceCache,
 ) -> (Vec<TranscriptEntry>, Vec<Attribution>) {
-    let roster = Roster::of(evidence);
-    if roster.only_remote().is_some() {
+    let mut prepared = PreparedEvidence::from_slice(evidence);
+    refine_with_voiceprints_prepared(
+        dir_and_model,
+        entries,
+        entry_words,
+        attributions,
+        &mut prepared,
+        calibration,
+        cache,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn refine_with_voiceprints_prepared(
+    (directory, model_path): (&Path, &Path),
+    entries: Vec<TranscriptEntry>,
+    entry_words: &[Vec<WordTiming>],
+    attributions: Vec<Attribution>,
+    prepared: &mut PreparedEvidence,
+    calibration: Calibration,
+    cache: &mut SessionVoiceCache,
+    live_pass: bool,
+) -> (Vec<TranscriptEntry>, Vec<Attribution>) {
+    if prepared.roster.only_remote().is_some() {
         return (entries, attributions);
     }
     cache.reset_for(directory);
@@ -196,15 +146,11 @@ pub(super) fn refine_with_voiceprints(
         return (entries, attributions);
     };
 
-    let seen = Floor::seen(evidence, &roster);
     let trim_ms = timing.release_tail_ms.saturating_sub(POLL_MS);
-    let heard = seen.heard(timing.onset_lag_ms, trim_ms);
-    let raw_heard = seen.heard(timing.onset_lag_ms, 0);
-    let local_index = LocalOverlapIndex::from_evidence(evidence, &roster);
+    let _ = prepared.heard_pair(timing.onset_lag_ms, trim_ms);
 
-    let p1_named = name_lines(&entries, &attributions, evidence);
-    let key_by_speaker_id: HashMap<_, _> =
-        build_speaker_key_map(&entries, &p1_named.entries, &attributions);
+    let p1_named = name_lines_prepared(&entries, &attributions, prepared);
+    let key_by_speaker_id = build_speaker_key_map(&entries, &p1_named.entries, &attributions);
     let corrected = corrected_spans(&attributions);
 
     let bank = if unhealthy_mode {
@@ -213,19 +159,23 @@ pub(super) fn refine_with_voiceprints(
         };
         saved
     } else {
+        let (heard_clone, raw_heard_clone) = {
+            let (heard, raw_heard, _, _) = prepared.heard_pair(timing.onset_lag_ms, trim_ms);
+            (heard.clone(), raw_heard.clone())
+        };
         let fresh = enroll_bank(
             &entries,
             &p1_named.entries,
             &key_by_speaker_id,
             &corrected,
-            evidence,
-            &heard,
+            prepared,
+            (&heard_clone, &raw_heard_clone),
             &embedder,
             &mut wav,
             cache,
+            live_pass,
         );
         if !fresh.profiles.is_empty() {
-            cache.last_bank = Some(fresh.clone());
             fresh
         } else if let Some(saved) = cache.last_bank.clone() {
             saved
@@ -242,8 +192,7 @@ pub(super) fn refine_with_voiceprints(
         &corrected,
         &key_by_speaker_id,
         &bank,
-        (&heard, &raw_heard),
-        &local_index,
+        prepared,
         unhealthy_mode,
         &embedder,
         &mut wav,
@@ -257,6 +206,7 @@ fn build_speaker_key_map(
     named_entries: &[TranscriptEntry],
     attributions: &[Attribution],
 ) -> HashMap<super::SpeakerId, ParticipantKey> {
+    let index = AttributionIndex::new(attributions);
     let mut out = HashMap::new();
     for (raw, named) in raw_entries.iter().zip(named_entries) {
         let Some(ref id) = named.speaker else {
@@ -265,15 +215,8 @@ fn build_speaker_key_map(
         if out.contains_key(id) {
             continue;
         }
-        let span = Interval::new(raw.start_ms, raw.end_ms.max(raw.start_ms));
-        for attr in attributions {
-            if attr.span.start_ms() < span.end_ms()
-                && span.start_ms() < attr.span.end_ms()
-                && let Said::By(who, _) = attr.said
-            {
-                out.insert(id.clone(), who);
-                break;
-            }
+        if let Some(who) = index.first_speaker_in(raw.start_ms, raw.end_ms) {
+            out.insert(id.clone(), who);
         }
     }
     out
@@ -288,78 +231,92 @@ fn apply_voiceprints(
     corrected: &[Interval],
     key_by_id: &HashMap<super::SpeakerId, ParticipantKey>,
     bank: &VoiceBank,
-    (heard, raw_heard): (&Floor, &Floor),
-    local_index: &LocalOverlapIndex,
+    prepared: &mut PreparedEvidence,
     unhealthy_mode: bool,
     embedder: &CampPlus,
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
-    _timing: Timing,
+    timing: Timing,
 ) -> (Vec<TranscriptEntry>, Vec<Attribution>) {
     let sys_bounds = system_neighbor_bounds(entries);
     let mut out_entries = Vec::with_capacity(entries.len() + 16);
+    let mut entry_speakers = Vec::with_capacity(entries.len() + 16);
     let mut added_spans: Vec<(Interval, Said)> = Vec::new();
+    let mut split_overrides: Vec<(Interval, ParticipantKey)> = Vec::new();
     let mut prev_remote_speaker: Option<(ParticipantKey, u64)> = None;
 
     for (idx, (entry, named)) in entries.iter().zip(named_entries).enumerate() {
         if entry.source != MeetingSource::System {
             out_entries.push(entry.clone());
+            entry_speakers.push(None);
             continue;
         }
         if let Some(ref sid) = named.speaker {
-            if let Some(&who) = key_by_id.get(sid) {
-                prev_remote_speaker = Some((who, entry.end_ms));
+            let who = key_by_id.get(sid).copied();
+            if let Some(w) = who {
+                prev_remote_speaker = Some((w, entry.end_ms));
             }
             out_entries.push(entry.clone());
+            entry_speakers.push(who);
             continue;
         }
         if overlaps_span(entry.start_ms, entry.end_ms, corrected) {
             out_entries.push(entry.clone());
+            entry_speakers.push(None);
             continue;
         }
 
-        let fallback_words;
-        let split_target = match entry_words.get(idx).filter(|w| !w.is_empty()) {
-            Some(native) => Some((native.as_slice(), 900_u64)),
-            None if entry.end_ms.saturating_sub(entry.start_ms) >= 2_200 => {
-                fallback_words = super::handoff::proportional_words(entry);
-                (fallback_words.len() >= 4).then_some((fallback_words.as_slice(), 2_200_u64))
-            }
+        let native_words = entry_words
+            .get(idx)
+            .filter(|w| !w.is_empty())
+            .map(Vec::as_slice);
+        let silence_after_ms = sys_bounds[idx].1.saturating_sub(entry.end_ms);
+        let split = match native_words {
+            Some(words) => try_voice_split_handoff(entry, words, bank, embedder, wav, cache),
+            None if !unhealthy_mode => try_floor_wordless_handoff(
+                entry,
+                silence_after_ms,
+                bank,
+                prepared,
+                timing,
+                embedder,
+                wav,
+                cache,
+            ),
             None => None,
         };
-        if let Some((words_slice, min_split_ms)) = split_target
-            && entry.end_ms.saturating_sub(entry.start_ms) >= min_split_ms
-            && let Some([(left_e, left_who), (right_e, right_who)]) =
-                try_voice_split_handoff(entry, words_slice, bank, embedder, wav, cache)
-        {
-            added_spans.push((
-                Interval::new(left_e.start_ms, left_e.end_ms.max(left_e.start_ms + 1)),
-                Said::By(left_who, Why::HeldFloor),
-            ));
-            added_spans.push((
-                Interval::new(right_e.start_ms, right_e.end_ms.max(right_e.start_ms + 1)),
-                Said::By(right_who, Why::HeldFloor),
-            ));
+        if let Some([(left_e, left_who), (right_e, right_who)]) = split {
+            let left_iv = Interval::new(left_e.start_ms, left_e.end_ms.max(left_e.start_ms + 1));
+            let right_iv =
+                Interval::new(right_e.start_ms, right_e.end_ms.max(right_e.start_ms + 1));
+            split_overrides.push((left_iv, left_who));
+            split_overrides.push((right_iv, right_who));
+            added_spans.push((left_iv, Said::By(left_who, Why::HeldFloor)));
+            added_spans.push((right_iv, Said::By(right_who, Why::HeldFloor)));
             prev_remote_speaker = Some((right_who, right_e.end_ms));
             out_entries.push(left_e);
+            entry_speakers.push(Some(left_who));
             out_entries.push(right_e);
+            entry_speakers.push(Some(right_who));
             continue;
         }
 
-        let neighbor_bounds = sys_bounds[idx];
-        if let Some(winner) = score_unnamed_entry(
+        let resolved = score_unnamed_entry(
             entry,
-            neighbor_bounds,
+            sys_bounds[idx],
             corrected,
             bank,
-            (heard, raw_heard),
-            local_index,
+            prepared,
+            timing,
             unhealthy_mode,
             prev_remote_speaker,
+            None,
             embedder,
             wav,
             cache,
-        ) {
+        )
+        .filter(|&w| !has_conflicting_speaker(entry.start_ms, entry.end_ms, w, attributions));
+        if let Some(winner) = resolved {
             added_spans.push((
                 Interval::new(entry.start_ms, entry.end_ms.max(entry.start_ms + 1)),
                 Said::By(winner, Why::HeldFloor),
@@ -367,14 +324,114 @@ fn apply_voiceprints(
             prev_remote_speaker = Some((winner, entry.end_ms));
         }
         out_entries.push(entry.clone());
+        entry_speakers.push(resolved);
+    }
+
+    if !unhealthy_mode {
+        bridge_acoustic_sandwiches(
+            &out_entries,
+            &mut entry_speakers,
+            &mut added_spans,
+            attributions,
+            corrected,
+            bank,
+            prepared,
+            timing,
+            embedder,
+            wav,
+            cache,
+        );
     }
 
     if added_spans.is_empty() {
         return (out_entries, attributions.to_vec());
     }
 
-    let merged_attributions = merge_voice_attributions(&out_entries, attributions, &added_spans);
+    let cleaned_base;
+    let base_attrs = if split_overrides.is_empty() {
+        attributions
+    } else {
+        cleaned_base = clear_split_conflicts(attributions, &split_overrides);
+        &cleaned_base
+    };
+    let merged_attributions = merge_voice_attributions(&out_entries, base_attrs, &added_spans);
     (out_entries, merged_attributions)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bridge_acoustic_sandwiches(
+    out_entries: &[TranscriptEntry],
+    entry_speakers: &mut [Option<ParticipantKey>],
+    added_spans: &mut Vec<(Interval, Said)>,
+    attributions: &[Attribution],
+    corrected: &[Interval],
+    bank: &VoiceBank,
+    prepared: &mut PreparedEvidence,
+    timing: Timing,
+    embedder: &CampPlus,
+    wav: &mut WavSpanReader,
+    cache: &mut SessionVoiceCache,
+) {
+    let sys_idx: Vec<usize> = out_entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| (e.source == MeetingSource::System).then_some(i))
+        .collect();
+    for win in sys_idx.windows(3) {
+        let [prev_i, cur_i, next_i] = *win else {
+            continue;
+        };
+        if entry_speakers[cur_i].is_some() {
+            continue;
+        }
+        let (Some(a), Some(next_a)) = (entry_speakers[prev_i], entry_speakers[next_i]) else {
+            continue;
+        };
+        if a != next_a {
+            continue;
+        }
+        let (prev_e, cur, next_e) = (
+            &out_entries[prev_i],
+            &out_entries[cur_i],
+            &out_entries[next_i],
+        );
+        let dur_ms = cur.end_ms.saturating_sub(cur.start_ms);
+        let gap_before = cur.start_ms.saturating_sub(prev_e.end_ms);
+        let gap_after = next_e.start_ms.saturating_sub(cur.end_ms);
+        if !(120..=2_500).contains(&dur_ms)
+            || gap_before > 2_500
+            || gap_after > 2_500
+            || gap_before + gap_after > 2_500
+            || overlaps_span(cur.start_ms, cur.end_ms, corrected)
+            || has_conflicting_speaker(cur.start_ms, cur.end_ms, a, attributions)
+        {
+            continue;
+        }
+        let bounds = (
+            prev_e.end_ms.min(cur.start_ms),
+            next_e.start_ms.max(cur.end_ms),
+        );
+        if let Some(winner) = score_unnamed_entry(
+            cur,
+            bounds,
+            corrected,
+            bank,
+            prepared,
+            timing,
+            false,
+            Some((a, prev_e.end_ms)),
+            Some(a),
+            embedder,
+            wav,
+            cache,
+        ) {
+            added_spans.push((
+                Interval::new(cur.start_ms, cur.end_ms.max(cur.start_ms + 1)),
+                Said::By(winner, Why::HeldFloor),
+            ));
+            entry_speakers[cur_i] = Some(winner);
+        }
+    }
 }
 
 /// For each entry index, returns `(prev_system_end_ms, next_system_start_ms)`
@@ -399,7 +456,8 @@ fn system_neighbor_bounds(entries: &[TranscriptEntry]) -> Vec<(u64, u64)> {
 }
 
 fn clamp_handover_bounds(
-    raw_heard: &Floor,
+    handover_starts: &[u64],
+    handover_ends: &[u64],
     corrected: &[Interval],
     (start_ms, end_ms): (u64, u64),
     (mut min_ms, mut max_ms): (u64, u64),
@@ -412,17 +470,13 @@ fn clamp_handover_bounds(
             max_ms = max_ms.min(c.start_ms());
         }
     }
-    for (s, e, st) in raw_heard.stretches() {
-        if matches!(st, State::Handover(..)) {
-            let hs = s.max(0) as u64;
-            let he = e.max(0) as u64;
-            if he <= start_ms {
-                min_ms = min_ms.max(he);
-            }
-            if hs >= end_ms {
-                max_ms = max_ms.min(hs);
-            }
-        }
+    let before_end = handover_ends.partition_point(|&he| he <= start_ms);
+    if before_end > 0 {
+        min_ms = min_ms.max(handover_ends[before_end - 1]);
+    }
+    let after_start = handover_starts.partition_point(|&hs| hs < end_ms);
+    if let Some(&hs) = handover_starts.get(after_start) {
+        max_ms = max_ms.min(hs);
     }
     (min_ms.min(start_ms), max_ms.max(end_ms))
 }
@@ -433,10 +487,11 @@ fn score_unnamed_entry(
     neighbor_bounds: (u64, u64),
     corrected: &[Interval],
     bank: &VoiceBank,
-    (heard, raw_heard): (&Floor, &Floor),
-    local_index: &LocalOverlapIndex,
+    prepared: &mut PreparedEvidence,
+    timing: Timing,
     unhealthy_mode: bool,
     prev_remote: Option<(ParticipantKey, u64)>,
+    sandwich_speaker: Option<ParticipantKey>,
     embedder: &CampPlus,
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
@@ -445,22 +500,84 @@ fn score_unnamed_entry(
     if dur_ms < 120 {
         return None;
     }
+    let trim_ms = timing.release_tail_ms.saturating_sub(POLL_MS);
+    let local_overlap_clean = prepared.is_clean_local_overlap(entry.start_ms, entry.end_ms);
+    let max_at_ms = prepared.max_at_ms;
+    let (heard, raw_heard, hs, he) = prepared.heard_pair(timing.onset_lag_ms, trim_ms);
     let (hard_min, hard_max) = clamp_handover_bounds(
-        raw_heard,
+        hs,
+        he,
         corrected,
         (entry.start_ms, entry.end_ms),
         neighbor_bounds,
     );
 
+    let max_prev_gap = if local_overlap_clean { 4_000 } else { 1_500 };
+    let prev_speaker_near = prev_remote
+        .filter(|&(_, pe)| entry.start_ms.saturating_sub(pe) <= max_prev_gap)
+        .map(|(pw, _)| pw);
+    let memo_key = (cache.bank_epoch() > 0
+        && wav.covers_ms(entry.end_ms + 500)
+        && max_at_ms >= entry.end_ms + 5_000)
+        .then(|| ScoreCacheKey {
+            bank_epoch: cache.bank_epoch(),
+            onset_lag_ms: timing.onset_lag_ms,
+            release_tail_ms: timing.release_tail_ms,
+            start_ms: entry.start_ms,
+            end_ms: entry.end_ms,
+            hard_min,
+            hard_max,
+            unhealthy_mode,
+            local_overlap_clean,
+            prev_speaker_near,
+            sandwich_speaker,
+        });
+    if let Some(ref key) = memo_key
+        && let Some(cached) = cache.get_score(key)
+    {
+        return cached;
+    }
+
+    let decision = compute_unnamed_entry(
+        entry,
+        dur_ms,
+        (hard_min, hard_max),
+        bank,
+        (heard, raw_heard),
+        local_overlap_clean,
+        unhealthy_mode,
+        prev_remote,
+        sandwich_speaker,
+        embedder,
+        wav,
+        cache,
+    );
+    if let Some(key) = memo_key {
+        cache.insert_score(key, decision);
+    }
+    decision
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_unnamed_entry(
+    entry: &TranscriptEntry,
+    dur_ms: u64,
+    (hard_min, hard_max): (u64, u64),
+    bank: &VoiceBank,
+    (heard, raw_heard): (&Floor, &Floor),
+    local_overlap_clean: bool,
+    unhealthy_mode: bool,
+    prev_remote: Option<(ParticipantKey, u64)>,
+    sandwich_speaker: Option<ParticipantKey>,
+    embedder: &CampPlus,
+    wav: &mut WavSpanReader,
+    cache: &mut SessionVoiceCache,
+) -> Option<ParticipantKey> {
     let (emb, effective_dur_ms, vad_expanded_clean) = if dur_ms < 750 {
         let win_s = entry.start_ms.saturating_sub(500).max(hard_min);
         let win_e = (entry.end_ms + 500).min(hard_max);
-        let (exp_s, exp_e, voiced_ms) = wav
-            .read_range_ms(win_s, win_e)
-            .map(|(samples, _)| {
-                FbankExtractor::expand_voiced_span(&samples, win_s, entry.start_ms, entry.end_ms)
-            })
-            .unwrap_or((entry.start_ms, entry.end_ms, 0));
+        let (exp_s, exp_e, voiced_ms) =
+            cache.expand_voiced_cached(wav, win_s, win_e, entry.start_ms, entry.end_ms);
         let eff_dur = dur_ms.max(voiced_ms).min(dur_ms + 450);
         if eff_dur < MIN_SOLO_RING_MS {
             return None;
@@ -527,14 +644,32 @@ fn score_unnamed_entry(
             {
                 return None;
             }
+        } else if dur_ms >= 1_200
+            && super::handoff::floor_wordless_handoff(entry, (heard, raw_heard), u64::MAX)
+                .is_some_and(|h| {
+                    !bank.profiles.iter().any(|p| p.key == h.first_speaker)
+                        || !bank.profiles.iter().any(|p| p.key == h.second_speaker)
+                })
+        {
+            return None;
         }
         (emb, dur_ms, false)
     };
 
+    if let Some(target) = sandwich_speaker {
+        return decide_sandwich_speaker(
+            (entry.start_ms, entry.end_ms),
+            effective_dur_ms,
+            &emb,
+            target,
+            bank,
+            (heard, raw_heard),
+        );
+    }
     let signals = UtteranceSignals {
         effective_dur_ms,
         vad_expanded_clean,
-        local_overlap_clean: local_index.is_clean_local_overlap(entry.start_ms, entry.end_ms),
+        local_overlap_clean,
         unhealthy_mode,
         prev_remote,
     };
@@ -556,9 +691,37 @@ fn try_voice_split_handoff(
     cache: &mut SessionVoiceCache,
 ) -> Option<[(TranscriptEntry, ParticipantKey); 2]> {
     let dur_ms = entry.end_ms.saturating_sub(entry.start_ms);
-    if words.len() < 2 || dur_ms < 900 || bank.profiles.len() < 2 {
+    if bank.profiles.len() < 2 || words.len() < 2 || dur_ms < 900 {
         return None;
     }
+    let split_key =
+        (cache.bank_epoch() > 0 && wav.covers_ms(entry.end_ms)).then(|| SplitCacheKey {
+            bank_epoch: cache.bank_epoch(),
+            start_ms: entry.start_ms,
+            end_ms: entry.end_ms,
+            sig_hash: split_signature(entry, words),
+        });
+    if let Some(ref key) = split_key
+        && let Some(cached) = cache.get_split(key)
+    {
+        return cached;
+    }
+    let out = compute_voice_split_handoff(entry, dur_ms, words, bank, embedder, wav, cache);
+    if let Some(key) = split_key {
+        cache.insert_split(key, out.clone());
+    }
+    out
+}
+
+fn compute_voice_split_handoff(
+    entry: &TranscriptEntry,
+    dur_ms: u64,
+    words: &[WordTiming],
+    bank: &VoiceBank,
+    embedder: &CampPlus,
+    wav: &mut WavSpanReader,
+    cache: &mut SessionVoiceCache,
+) -> Option<[(TranscriptEntry, ParticipantKey); 2]> {
     let (win_len, base_hop, min_win) = if dur_ms < 2_400 {
         (SHORT_SLIDE_WINDOW_MS, SHORT_SLIDE_HOP_MS, 500_u64)
     } else {
@@ -627,79 +790,6 @@ fn try_voice_split_handoff(
     )?;
     let (left, right) = super::handoff::split_entries_at_cut(words, cut);
     Some([(left, first_spk), (right, second_spk)])
-}
-
-/// Carves newly resolved voiceprint spans directly into `base_attributions`
-/// without disturbing any Phase 1 named entry or user correction outside `added`.
-fn merge_voice_attributions(
-    _entries: &[TranscriptEntry],
-    base_attributions: &[Attribution],
-    added: &[(Interval, Said)],
-) -> Vec<Attribution> {
-    let mut current = base_attributions.to_vec();
-    for &(span, voice_said) in added {
-        let (s_start, s_end) = (span.start_ms(), span.end_ms());
-        let mut next = Vec::with_capacity(current.len() + 2);
-        for attr in current {
-            let (a_start, a_end) = (attr.span.start_ms(), attr.span.end_ms());
-            if a_end <= s_start || a_start >= s_end {
-                next.push(attr);
-                continue;
-            }
-            if matches!(attr.said, Said::By(..) | Said::ByNobody(WhyNot::Corrected)) {
-                next.push(attr);
-                continue;
-            }
-            if a_start < s_start {
-                next.push(Attribution {
-                    span: Interval::new(a_start, s_start),
-                    said: attr.said,
-                });
-            }
-            if a_end > s_end {
-                next.push(Attribution {
-                    span: Interval::new(s_end, a_end),
-                    said: attr.said,
-                });
-            }
-        }
-        next.push(Attribution {
-            span,
-            said: voice_said,
-        });
-        next.sort_by_key(|a| (a.span.start_ms(), a.span.end_ms()));
-        current = next;
-    }
-
-    let mut merged: Vec<Attribution> = Vec::new();
-    for attr in current {
-        match merged.last_mut() {
-            Some(last)
-                if last.said == attr.said
-                    && attr.span.start_ms() < last.span.end_ms() + CONTINUOUS_GAP_MS =>
-            {
-                last.span = Interval::new(
-                    last.span.start_ms(),
-                    last.span.end_ms().max(attr.span.end_ms()),
-                );
-            }
-            _ => merged.push(attr),
-        }
-    }
-    merged
-}
-
-fn corrected_spans(attributions: &[Attribution]) -> Vec<Interval> {
-    attributions
-        .iter()
-        .filter(|attr| {
-            matches!(
-                attr.said,
-                Said::By(_, Why::Corrected) | Said::ByNobody(WhyNot::Corrected)
-            )
-        })
-        .map(|attr| attr.span)
-        .collect()
 }
 
 pub(super) fn overlaps_span(start_ms: u64, end_ms: u64, spans: &[Interval]) -> bool {

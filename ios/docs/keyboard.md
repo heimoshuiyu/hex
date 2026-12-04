@@ -66,8 +66,8 @@ word is: an empty slot, beside the Hex key, or a bar with nothing in it,
 through the Hex key's own path (`HexKeyGesture`, `hexKeyHeld`), but not
 while the bar shows the Full Access hint or a notice. A tap there does nothing,
 a slide cancels it, and a word's slot keeps its tap and its hold (Add to
-vocabulary). The bar's Paste is plain text on the words' line, and Paste and
-Next keyboard centre on the keyboard's middle, not the strip's. Paste shows
+vocabulary). The bar's Paste is plain text on the words' line, and Undo dictation,
+Paste and Next keyboard centre on the keyboard's middle, not the strip's. Paste shows
 only while the field is empty, as Apple's keyboard offers a copy, and Code
 from Messages only in an empty one-time-code field with a number pad or with
 autocorrection set either way (as WebKit sets it on Safari's
@@ -498,7 +498,7 @@ Gboard switch with a long press on the globe, but a Face ID
 iPhone shows no globe in a third-party keyboard and Hex's space-bar slide is its cursor
 trackpad, so this follows SwiftKey: with two or more languages the cursor slides once the
 space bar was held still for 0.35 s (the hold that starts Apple's trackpad, below), a slide
-before that is a swipe, and one shorter than 24 pt types a space
+before that is a swipe, and one shorter than 40 pt types a space
 (`FullKeyboardEngine.trackpadHoldDelay`, `languageSwipeDistance`).
 The globe key is unchanged. The keyboard comes back in the language it was left in, in
 every app and field, as Apple's keyboards do (black box: a switch in Messages held in
@@ -1015,16 +1015,18 @@ tall), the full keyboard splits as Apple's does there (`SplitGeometry`): each ha
 the keyboard's side with Apple's 46.3 pt keys on a 57 pt pitch, row 2 half a key in
 and row 3's letters a key and a half, an odd row's middle key on both halves (G and V
 in English), a space bar on each half, and nothing in the middle, where a tap types
-nothing. The strip sits over the right half, where Apple's predictions are; the
-recording bar still spans the top. Every layout splits by the same rule (measured
-against Apple's English split only; AZERTY, QWERTZ, Russian and the rest follow the
-rule unchecked), and every page (123, #+=). Spatial autocorrect reads taps as on the
-unsplit keyboard (`KeyboardLayout.unsplitX`), so either G is one key. Apple's split
-follows its own Split Keyboard preference, which a keyboard extension can't read, so
-Hex splits whenever the Duo is in that posture (the iOS 27.2 simulator has Apple's off
-until `KeyboardShouldSplitInDefaultContext` is set). Settings › Labs › Join the
-keyboard when unfolded (off by default, `experiments.joinKeyboardWhenUnfolded`, App
-Group) draws one joined keyboard there instead: unfoldedWide's own 39 pt rows on a
+nothing. The strip sits over the right half, where Apple's predictions are. The Full
+Access hint runs across the empty band over the other half, so both of its lines read
+whole, and a live dictation's recording bar and words keep a centred column no wider
+than 600 pt (`KeyboardLayout.liveColumn`), ✕ and ✓ at its end. Every layout splits by
+the same rule (measured against Apple's English split only; AZERTY, QWERTZ, Russian
+and the rest follow the rule unchecked), and every page (123, #+=). Spatial autocorrect
+reads taps as on the unsplit keyboard (`KeyboardLayout.unsplitX`), so either G is one
+key. Apple's split follows its own Split Keyboard preference, which a keyboard extension
+can't read, so Hex splits whenever the Duo is in that posture (the iOS 27.2 simulator
+has Apple's off until `KeyboardShouldSplitInDefaultContext` is set). Settings › Labs ›
+Join the keyboard when unfolded (off by default, `experiments.joinKeyboardWhenUnfolded`,
+App Group) draws one joined keyboard there instead: unfoldedWide's own 39 pt rows on a
 51.7 pt row pitch, 19 pt in from the keyboard's own side as unfoldedTall's keys sit
 from its screen's, with the iPhone's portrait bottom row (123 and the globe to z's
 right edge, the emoji key on x's column when the globe shows, space after them,
@@ -1245,7 +1247,7 @@ Feedback › Sound, with no setting of Hex's. Apple's keyboard has other sounds 
 the modifier keys, but the click is the only keyboard sound a keyboard may play, so every key
 gets it. In the iOS 27.2 simulator each press reaches the system click (system sound 1104,
 in the keyboard's log) with Full Access or without, and none with the Sound switch off; on
-an iPhone, Apple's guide says it needs Allow Full Access.
+an iPhone, Apple's guide says it needs Allow Full Access. Settings › Labs › Steadier key haptics (`experiments.coreHapticsKeyTicks`, off by default) drives key ticks through `CHHapticEngine` instead of `UIImpactFeedbackGenerator`.
 
 ## Slides from 123, #+= and shift (full keyboard)
 

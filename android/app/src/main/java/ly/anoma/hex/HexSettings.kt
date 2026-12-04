@@ -194,6 +194,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
     val fastTaps = remember(revision) { typing.fastTaps }
     val letterSpaces = remember(revision) { typing.letterSpaces }
+    val shiftedWords = remember(revision) { typing.shiftedWords }
     // Labs › Keyboard › Adaptive touch: how far it has learned (labelled taps on one key plane, and whether any reads your
     // own centres), and whether the phone keeps averages, which Reset touch learning removes even with the lab off.
     val touchStatus = remember(revision, adaptiveTouch) {
@@ -667,6 +668,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Toggle(stringResource(R.string.letter_spaces), stringResource(R.string.letter_spaces_detail),
                                     letterSpaces) { typing.letterSpaces = it }
                                 Rule()
+                                Toggle(stringResource(R.string.shifted_words), stringResource(R.string.shifted_words_detail),
+                                    shiftedWords) { typing.shiftedWords = it }
+                                Rule()
                                 // Labs › Keyboard › Adaptive touch: off, the keys read the drawn centres and learn nothing;
                                 // what was learned stays on the phone until Reset touch learning or Delete what Hex learned.
                                 Toggle(stringResource(R.string.adaptive_touch), stringResource(R.string.adaptive_touch_detail),
@@ -730,6 +734,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 // Labs › Keyboard › Key click volume: off, the keys click at the phone's own level.
                                 KeyClickRows(typing, revision)
+                                Rule()
+                                // Labs › Keyboard › Keypress vibration strength: off, typing taps are the phone's usual tap.
+                                KeyVibrationRows(typing, revision)
                                 Rule()
                                 // Labs › Keyboard › Key colors: iPhone Hex's key themes, the keys only. Off, the keys are
                                 // Automatic's whatever Color says; the choice is kept for the next time it is on.

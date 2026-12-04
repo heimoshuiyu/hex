@@ -53,6 +53,11 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     // has them ([personalized]); these decide which of its corrections space may make, and every join.
     private val drawn = ArrayList<SpatialDecoder.Tap>()
     private var personalized = false
+    // Where each of [drawn] landed, on [pointGrid] (the drawn keys), and how loosely it was read: Labs › Keyboard › Whole
+    // word one key off reads them again moved by one key.
+    private val points = ArrayList<KeyPoint>()
+    private val loosening = ArrayList<Double>()
+    private var pointGrid: KeyGrid? = null
     // How fast each of [taps] came (FastTaps.fast), while Labs › Keyboard › Looser fast taps is on.
     private val speeds = ArrayList<Double>()
     private var decision: SpatialDecoder.Decision? = null
@@ -77,6 +82,12 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         set(value) {
             if (value != field) { field = value; decision = null }
         }
+    /** Labs › Keyboard › Whole word one key off (#3378): a spelling no dictionary knows is also read with all its taps
+     * moved by one key ([ShiftedHand]). */
+    var shiftedWords = false
+        set(value) {
+            if (value != field) { field = value; decision = null }
+        }
     /** Settings › Keyboard › Auto-capitalisation (iOS AutocorrectEngine.addsCapitals). Off, nothing adds a
      * capital you didn't type: "i" stays "i", "monday" "monday", German nouns as typed, the strip and its
      * predictions lowercase; your own words and shortcuts keep theirs. */
@@ -96,7 +107,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     /** Starts a word after `before`. The word a space just finished stays revisable only when
      * `before` is still the text it left; an empty `before` keeps it for the next call. */
     fun reset(before: String = "") {
-        token = ""; taps.clear(); drawn.clear(); speeds.clear(); personalized = false; decision = null; literalOnly = false
+        token = ""; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); personalized = false; decision = null; literalOnly = false
         this.before = before
         previousText = previousWord(before).takeIf { it.isNotEmpty() }
         previous = model.context(previousText.orEmpty())
@@ -230,7 +241,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             add(matchCase(token, elision))
         // Your own word, completed once two letters match, before the dictionary's: a word you added is
         // likelier what you mean than a reading's runner-up ("zor" offers "Zorbex" beside the fix "or").
-        if (token.length >= 2) decoder.personal?.completions(lookup(token))?.firstOrNull()?.let { add(yours(it)) }
+        val personalCompletions = decoder.personal?.completions(lookup(token)).orEmpty()
+        if (token.length >= 2) personalCompletions.firstOrNull()?.let { add(yours(it)) }
         val short = if (!standIn && token.length <= 3) model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) } else emptyList()
         if (fix == null) short.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
         val readings = nearWords && !standIn && spatial && token.length >= 2 && !protected()
@@ -238,7 +250,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (readings && token.length >= 3) for (r in decision().readings) add(reading(r.text))
         for (s in short) add(s)
         // Your own words before the rest of the dictionary's (iOS lists UILexicon terms with them).
-        decoder.personal?.completions(lookup(token))?.forEach { add(yours(it)) }
+        for (w in personalCompletions) add(yours(w))
         if (!standIn) for (w in model.completions(lower, suggestSwearWords, previous)) add(shown(model.text(w)))
         if (readings && token.length < 3) for (r in decision().readings) add(reading(r.text))
         if (pool.isEmpty()) return listOf(typed)
@@ -259,23 +271,34 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             val personal = adaptive?.personal(grid)
             taps.add(if (personal != null) decoder.score(personal, x, y, loose) else tap)
             drawn.add(tap)
+            if (pointGrid !== grid) { pointGrid = grid; points.clear(); loosening.clear() }
+            points.add(KeyPoint(x, y)); loosening.add(loose)
             if (fastTaps != null) speeds.add(fast)
             if (personal != null) personalized = true
         }
     }
     fun explicit(text: String) {
-        token += text; taps.clear(); drawn.clear(); speeds.clear(); decision = null; literalOnly = true
+        token += text; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); decision = null; literalOnly = true
     }
     fun pop() {
         if (token.isEmpty()) return
         if (taps.size == token.length) {
             taps.removeAt(taps.lastIndex); drawn.removeAt(drawn.lastIndex)
+            if (points.isNotEmpty()) { points.removeAt(points.lastIndex); loosening.removeAt(loosening.lastIndex) }
             if (speeds.size > taps.size) speeds.removeAt(speeds.lastIndex)
         }
         token = token.dropLast(1); decision = null
     }
-    private fun decision() = decision ?: guarded(decoder.decide(lookup(token.lowercase()), taps, previous, suggestSwearWords, letterSpaces))
-        .also { decision = it }
+    private fun decision() = decision ?: guarded(decoder.decide(lookup(token.lowercase()), taps, previous, suggestSwearWords,
+        letterSpaces, shifted())).also { decision = it }
+    // The word's taps moved by one key, read on the drawn keys whether or not Adaptive touch reads [taps] on your own, made
+    // only when the decoder asks; null while Whole word one key off is off or a tap's place on the keys isn't known.
+    private fun shifted(): (() -> List<List<SpatialDecoder.Tap>>)? {
+        val grid = pointGrid
+        if (!shiftedWords || grid == null || points.size != drawn.size || drawn.size != token.length) return null
+        var made: List<List<SpatialDecoder.Tap>>? = null
+        return { made ?: ShiftedHand.taps(decoder, grid, points, loosening).also { made = it } }
+    }
     // Adaptive touch's centres rank the readings, but space corrects a word only when the drawn centres would correct it
     // too, and puts in their reading unless yours also clears their margin: never a correction the keyboard wouldn't make
     // without them. Stricter than iPhone's AutocorrectEngine.decoderBaselineKeys, whose margin check alone let a reading
@@ -284,7 +307,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val replace = personal.replace
         if (!personalized || replace == null || adaptive?.guards == false) return personal
         val typed = lookup(token.lowercase())
-        val own = decoder.decide(typed, drawn, previous, suggestSwearWords, letterSpaces).replace
+        val own = decoder.decide(typed, drawn, previous, suggestSwearWords, letterSpaces, shifted()).replace
         val kept = when {
             own == null -> null
             own.equals(replace, ignoreCase = true) -> replace

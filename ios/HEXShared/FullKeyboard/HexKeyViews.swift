@@ -140,7 +140,8 @@ final class HexKeyControl: UIControl {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         let cap = keycapFrame == .zero ? bounds : keycapFrame
         // In the strip the mark sits on the suggestions' line, as tall as fits evenly around it
-        // there (19 pt, or less where the line leaves less room), and so does its pressed chip.
+        // there (27 pt, the height of iOS's globe and dictation glyphs below the keyboard, or less
+        // where the line leaves less room), and so does its pressed chip.
         let markMidY = inStrip ? (markCenterY ?? cap.midY) : cap.midY
         let room = inStrip ? 2 * min(markMidY - cap.minY, cap.maxY - markMidY) : cap.height
         if !inStrip {
@@ -156,7 +157,7 @@ final class HexKeyControl: UIControl {
             let chip = CGRect(x: cap.minX, y: markMidY - room / 2, width: cap.width, height: room)
             UIBezierPath(roundedRect: chip, cornerRadius: room / 2).fill()
         }
-        let markSize: CGFloat = inStrip ? min(19, room) : min(19, cap.height * 0.56)
+        let markSize: CGFloat = inStrip ? min(27, room) : min(19, cap.height * 0.56)
         let markRect = CGRect(x: cap.midX - markSize / 2, y: markMidY - markSize / 2, width: markSize, height: markSize)
         if isWarm {
             HexMarkPath.draw(in: context, rect: markRect, color: ink, coreColor: palette.warmCore)
@@ -224,7 +225,13 @@ enum StripMotion {
     /// ✕, ✓ and the Hex key start this much smaller and grow into place as they fade in.
     static let controlScale: CGFloat = 0.86
 
-    @MainActor static var reduced: Bool { UIAccessibility.isReduceMotionEnabled || MotionDebug.reduceMotion }
+    /// Settings › Keyboard › Animate suggestions, as the keyboard last synced it
+    /// (`FullKeyboardView.syncSettings`): off, everything here fades as under Reduce Motion.
+    @MainActor static var animatesSuggestions = true
+
+    @MainActor static var reduced: Bool {
+        !animatesSuggestions || UIAccessibility.isReduceMotionEnabled || MotionDebug.reduceMotion
+    }
 
     /// A no-bounce spring. Durations stretch with `--motion-slow` through the window's layer
     /// speed; UIKit counts delays in real time, so those are stretched here. `fresh`: the values
@@ -269,6 +276,9 @@ final class HexKeyRecordingPanel: UIView {
     var metrics = KeyboardMetrics.portrait { didSet { setNeedsLayout() } }
     /// The Hex key sits on the left (Settings › Keyboard › Hex key): ✓ and ✕ lead.
     var hexOnLeading = false { didSet { if hexOnLeading != oldValue { setNeedsLayout() } } }
+    /// The x's a live dictation keeps to on the split keyboard (`KeyboardLayout.liveColumn`):
+    /// the well, ✕ and ✓ stay between them. nil: the keys' own edges.
+    var column: ClosedRange<CGFloat>? { didSet { if column != oldValue { setNeedsLayout() } } }
 
     init(loudness: @escaping () -> Float) {
         var tuning = DotScopeTuning.bar(leadingInset: 0, trailingInset: 0, fade: 24, spacing: 2.7)
@@ -434,8 +444,8 @@ final class HexKeyRecordingPanel: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let innerLeft = horizontalInset + metrics.side
-        let innerRight = bounds.width - horizontalInset - metrics.side
+        let innerLeft = column?.lowerBound ?? horizontalInset + metrics.side
+        let innerRight = column?.upperBound ?? bounds.width - horizontalInset - metrics.side
         // The strip's pill height, as far below its top as its pills are (on the words' line).
         let rowH = metrics.stripPillHeight
         let rowY = metrics.stripInset

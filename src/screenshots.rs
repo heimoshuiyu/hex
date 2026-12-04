@@ -20,9 +20,11 @@ mod picker;
 pub(crate) mod quiet;
 mod recording;
 pub(crate) mod save;
+mod shift;
 pub(crate) mod system_shortcut;
 mod toolbar;
 mod toolbar_level;
+mod unified;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -142,15 +144,22 @@ pub(crate) fn record() -> bool {
             true
         }
         Some(_) => false,
-        None => crate::labs::screenshots() && toolbar::open(),
+        None => open(true),
     }
 }
 
-/// Opens the picker to shoot or, with `record`, reopens the recording toolbar.
+/// Opens the picker to shoot or, with `record`, reopens the recording toolbar
+/// (or the unified picker when Labs › Unified capture is on).
 /// The permission helper calls this again once its grant is made.
 pub(crate) fn open(record: bool) -> bool {
     if record {
-        crate::labs::screenshots() && toolbar::open()
+        if !crate::labs::screenshots() || !crate::app_settings::capture_on() {
+            false
+        } else if crate::labs::unified_capture() {
+            unified::open_record()
+        } else {
+            toolbar::open()
+        }
     } else {
         open_as_verified(false, false, false)
     }
@@ -160,7 +169,19 @@ pub(crate) fn open(record: bool) -> bool {
 /// is true (transitioning from the recording toolbar, which already verified
 /// Screen Recording), opens immediately without a redundant helper check.
 pub(super) fn open_as_verified(record: bool, window: bool, verified: bool) -> bool {
-    if !crate::labs::screenshots() || OVERLAYS.get().is_none() {
+    let mode = if window {
+        picker::PickMode::Window
+    } else {
+        picker::PickMode::Area
+    };
+    open_mode(record, mode, verified)
+}
+
+fn open_mode(record: bool, mode: picker::PickMode, verified: bool) -> bool {
+    if !crate::labs::screenshots()
+        || (record && !crate::app_settings::capture_on())
+        || OVERLAYS.get().is_none()
+    {
         return false;
     }
     let purpose = if record {
@@ -168,17 +189,13 @@ pub(super) fn open_as_verified(record: bool, window: bool, verified: bool) -> bo
     } else {
         picker::Purpose::Shot
     };
-    let mode = if window {
-        picker::PickMode::Window
-    } else {
-        picker::PickMode::Area
-    };
     let Some(id) = front().begin_picker(purpose, mode) else {
         return false;
     };
     let complete = move |allowed: bool| {
         let mut state = front();
-        match state.picker_permission(id, allowed) {
+        let is_unified = crate::labs::unified_capture();
+        match state.picker_permission(id, allowed, is_unified) {
             picker::PermissionOutcome::Stale => {}
             picker::PermissionOutcome::Denied => {
                 drop(state);
@@ -191,16 +208,8 @@ pub(super) fn open_as_verified(record: bool, window: bool, verified: bool) -> bo
                 );
             }
             picker::PermissionOutcome::Allowed(intent) => {
-                if let Some(overlays) = OVERLAYS.get() {
-                    overlays.picker.set_screen_label(match intent.purpose {
-                        picker::Purpose::Record => {
-                            crate::desktop::i18n::tr("Full screen · Click to record")
-                        }
-                        picker::Purpose::Shot => {
-                            crate::desktop::i18n::tr("Full screen · Click to capture")
-                        }
-                    });
-                }
+                shift::set_dragging(false);
+                unified::configure(id, intent, is_unified);
                 show(id, Some(intent.mode.into_mode()));
             }
         }
@@ -218,7 +227,7 @@ pub(super) fn open_as_verified(record: bool, window: bool, verified: bool) -> bo
             complete(allowed);
         });
     if spawned.is_err() {
-        front().picker_permission(id, false);
+        front().picker_permission(id, false, false);
     }
     spawned.is_ok()
 }
@@ -240,9 +249,44 @@ pub(crate) fn can_restore() -> bool {
 
 /// Closes the picker without a shot.
 pub(crate) fn cancel() {
+    let _ = cancel_active();
+}
+
+/// Closes an active picker without a shot, returning `true` if one was open.
+pub(super) fn cancel_active() -> bool {
+    crate::rune_ui::capture_capsule::toolbar::forget_menu();
     let mut state = front();
+    shift::set_dragging(false);
     if let Some(id) = state.cancel_picker() {
         show(id, None);
+        true
+    } else {
+        false
+    }
+}
+
+/// Tracks whether an area drag is currently under way in the unified picker.
+pub(crate) fn set_picker_dragging(dragging: bool) {
+    shift::set_dragging(dragging);
+}
+
+#[cfg(test)]
+pub(crate) fn picker_dragging_for_test() -> bool {
+    shift::is_dragging()
+}
+
+/// Modifier flags from Hex's session tap: drives Shift-to-Annotate while
+/// Labs › Unified capture is on.
+pub(crate) fn modifiers(flags: u64) {
+    if !crate::labs::unified_capture() {
+        return;
+    }
+    let ready = front().unified_ready(crate::rune_ui::capture_capsule::toolbar::menu_open)
+        && !shift::is_dragging()
+        && crate::app_settings::capture_on()
+        && !crate::app_settings::shortcuts_suspended();
+    if shift::watch_flags(flags, ready) {
+        unified::annotate(true);
     }
 }
 
@@ -250,6 +294,7 @@ pub(crate) fn cancel() {
 fn toggle() {
     let mut state = front();
     if let Some((id, mode)) = state.picker_toggle() {
+        shift::set_dragging(false);
         show(id, Some(mode.into_mode()));
     }
 }
@@ -280,6 +325,8 @@ fn picked(action: Action) {
         let Some((id, purpose)) = state.picker_take() else {
             return;
         };
+        shift::set_dragging(false);
+        crate::rune_ui::capture_capsule::toolbar::forget_menu();
         show(id, None);
         purpose
     };
@@ -682,7 +729,9 @@ impl Taken {
         let (shot, record) = (pressed(shortcuts.shot), pressed(shortcuts.record));
         let alone = key.flags & MODIFIERS == 0;
         let effect = match key.code {
-            _ if (shot || record) && matches!(open, Open::PickerAsking | Open::Picker) => {
+            _ if (shot || record)
+                && matches!(open, Open::PickerAsking | Open::Picker | Open::PickerMenu) =>
+            {
                 Effect::None
             }
             _ if record
@@ -1119,5 +1168,34 @@ mod tests {
             ),
             (Take::Only, Effect::Cancel)
         );
+    }
+
+    #[test]
+    fn picker_menu_lets_escape_and_space_through_and_swallows_shortcuts() {
+        let mut taken = Taken::default();
+        let shortcuts = Shortcuts {
+            shot: Some(HotkeyBinding::screenshot_default().runtime()),
+            record: Some(HotkeyBinding::screenshot_record_default().runtime()),
+        };
+        for code in [ESCAPE, SPACE] {
+            assert_eq!(
+                taken.decide(press(code, 0), shortcuts, Open::PickerMenu, false, false),
+                (Take::No, Effect::None)
+            );
+            taken.decide(release(code), shortcuts, Open::PickerMenu, false, false);
+        }
+        for code in [21, 23] {
+            assert_eq!(
+                taken.decide(
+                    press(code, COMMAND_SHIFT),
+                    shortcuts,
+                    Open::PickerMenu,
+                    false,
+                    false
+                ),
+                (Take::AfterListener, Effect::None)
+            );
+            taken.decide(release(code), shortcuts, Open::PickerMenu, false, false);
+        }
     }
 }

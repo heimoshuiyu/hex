@@ -7,7 +7,7 @@
 //! - optionally `runtime.json`, how its answer is decoded.
 //!
 //! The package is compiled once, on the CPU, into
-//! `CleanupTaggerV2.<manifest>.mlmodelc`, named for the package's manifest so
+//! `CleanupTaggerV2.<digest>.mlmodelc`, named for every package file (including weights) so
 //! a new export is compiled again. The compile goes to a staging folder that
 //! is renamed into place, under the folder's install lock, as v1's install
 //! does. Then one thread keeps the model, its tokenizer, and its decode
@@ -103,21 +103,59 @@ pub(super) fn settings(json: Option<&str>) -> Result<Settings, String> {
     })
 }
 
-/// `<models>/cleanup-v2`, or `HEX_CLEANUP_V2_DIR` when it is set.
+/// True when neither cleanup model-directory override is set.
+pub(super) fn uses_default_folder() -> bool {
+    ["HEX_CLEANUP_MODEL_DIR", "HEX_CLEANUP_V2_DIR"]
+        .iter()
+        .all(|key| std::env::var_os(key).is_none_or(|folder| folder.is_empty()))
+}
+
+/// Explicit `HEX_CLEANUP_MODEL_DIR`, legacy `HEX_CLEANUP_V2_DIR`, or
+/// `<models>/cleanup-v2`, in that priority order.
 pub(super) fn folder() -> color_eyre::eyre::Result<PathBuf> {
-    match std::env::var_os("HEX_CLEANUP_V2_DIR") {
+    match ["HEX_CLEANUP_MODEL_DIR", "HEX_CLEANUP_V2_DIR"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find(|folder| !folder.is_empty())
+    {
         Some(folder) if !folder.is_empty() => Ok(PathBuf::from(folder)),
         _ => Ok(crate::transcription::models::models_dir()?.join("cleanup-v2")),
     }
 }
 
-/// The compiled model for the package in `folder`, named for its manifest.
+/// The compiled model for the package in `folder`, named for all package contents.
 #[cfg(any(target_os = "macos", test))]
-fn compiled_name(folder: &Path) -> Result<String, Skip> {
-    let manifest = folder.join(PACKAGE).join("Manifest.json");
-    let digest = crate::transcription::models::sha256_hex(&manifest, None)
-        .map_err(|error| Skip::Failed(format!("the cleanup v2 package is unreadable: {error}")))?;
-    Ok(format!("CleanupTaggerV2.{}.mlmodelc", &digest[..16]))
+fn compiled_name(folder: &Path, package: &str) -> Result<String, Skip> {
+    use sha2::{Digest, Sha256};
+    fn hash_files(path: &Path, hash: &mut Sha256) -> Result<(), String> {
+        let mut entries = std::fs::read_dir(path)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            hash.update(entry.file_name().to_string_lossy().as_bytes());
+            if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                hash_files(&entry.path(), hash)?;
+            } else {
+                hash.update(
+                    crate::transcription::models::sha256_hex(&entry.path(), None)
+                        .map_err(|e| e.to_string())?
+                        .as_bytes(),
+                );
+            }
+        }
+        Ok(())
+    }
+    let mut hash = Sha256::new();
+    hash_files(&folder.join(package), &mut hash).map_err(Skip::Failed)?;
+    let digest: String = hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let stem = package.trim_end_matches(".mlpackage");
+    Ok(format!("{stem}.{}.mlmodelc", &digest[..16]))
 }
 
 /// The compiled model in `folder`, compiling the package first when it has
@@ -125,14 +163,23 @@ fn compiled_name(folder: &Path) -> Result<String, Skip> {
 /// that does not exist yet. A folder without the package or its tokenizer
 /// is not installed.
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn compiled(
+pub(in crate::dictation::cleanup) fn compiled(
     folder: &Path,
     compile: impl FnOnce(&Path, &Path) -> Result<(), String>,
 ) -> Result<PathBuf, Skip> {
-    if !folder.join(PACKAGE).is_dir() || !folder.join(TOKENIZER).is_file() {
+    compiled_for(folder, PACKAGE, compile)
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn compiled_for(
+    folder: &Path,
+    package: &str,
+    compile: impl FnOnce(&Path, &Path) -> Result<(), String>,
+) -> Result<PathBuf, Skip> {
+    if !folder.join(package).is_dir() || !folder.join(TOKENIZER).is_file() {
         return Err(Skip::NotInstalled);
     }
-    let name = compiled_name(folder)?;
+    let name = compiled_name(folder, package)?;
     let target = folder.join(&name);
     if target.is_dir() {
         return Ok(target);
@@ -145,10 +192,11 @@ pub(super) fn compiled(
     if target.is_dir() {
         return Ok(target);
     }
-    let staging = folder.join(".CleanupTaggerV2.compiling");
+    let stem = package.trim_end_matches(".mlpackage");
+    let staging = folder.join(format!(".{stem}.compiling"));
     let _ = std::fs::remove_dir_all(&staging);
     let started = std::time::Instant::now();
-    if let Err(error) = compile(&folder.join(PACKAGE), &staging)
+    if let Err(error) = compile(&folder.join(package), &staging)
         .and_then(|()| std::fs::rename(&staging, &target).map_err(|error| error.to_string()))
     {
         let _ = std::fs::remove_dir_all(&staging);
@@ -163,7 +211,7 @@ pub(super) fn compiled(
     // An earlier export's compiled model is never loaded again.
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let other = entry.file_name().to_string_lossy().into_owned();
-        if other != name && other.starts_with("CleanupTaggerV2.") && other.ends_with(".mlmodelc") {
+        if other != name && other.starts_with(&format!("{stem}.")) && other.ends_with(".mlmodelc") {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -192,19 +240,55 @@ pub(super) fn score<M>(
     words: &[String],
     run: impl Fn(&M, &[i32]) -> Result<Vec<WordLogits>, String>,
 ) -> Result<Scored, String> {
-    let mut scored = Vec::with_capacity(words.len());
-    for window in warm.tokenizer.windows(words, warm.settings.max_tokens) {
+    score_before(warm, words, None, run)
+}
+
+pub(super) fn score_before<M>(
+    warm: &Warm<M>,
+    words: &[String],
+    deadline: Option<std::time::Instant>,
+    run: impl Fn(&M, &[i32]) -> Result<Vec<WordLogits>, String>,
+) -> Result<Scored, String> {
+    let mut scored = vec![None; words.len()];
+    let mut context = vec![0; words.len()];
+    for window in warm
+        .tokenizer
+        .overlapping(words, warm.settings.max_tokens, &[], 16)
+    {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Err("cleanup deadline expired".into());
+        }
         let heads = run(&warm.model, &window.input_ids)?;
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Err("cleanup deadline expired".into());
+        }
+        if heads.iter().any(|h| {
+            h.action
+                .iter()
+                .chain(&h.punct)
+                .chain(&h.case)
+                .chain(&h.span)
+                .any(|v| !v.is_finite())
+        }) {
+            return Err("cleanup model returned non-finite logits".into());
+        }
         if heads.len() != window.input_ids.len() {
             return Err("the cleanup v2 model answered fewer tokens than it was given".into());
         }
-        scored.extend(window.first.iter().map(|&at| heads[at]));
+        for (local, &at) in window.first.iter().enumerate() {
+            let index = window.words.start + local;
+            let margin = local.min(window.first.len() - 1 - local) + 1;
+            if margin > context[index] {
+                scored[index] = Some(heads[at]);
+                context[index] = margin;
+            }
+        }
     }
-    if scored.len() != words.len() {
+    if scored.iter().any(Option::is_none) {
         return Err("the cleanup v2 model answered fewer words than it was given".into());
     }
     Ok(Scored {
-        words: scored,
+        words: scored.into_iter().flatten().collect(),
         decode: warm.settings.decode,
     })
 }
@@ -299,7 +383,14 @@ mod core_ml {
             use super::{RUNTIME, Skip, TOKENIZER};
             let folder = super::folder().map_err(|error| Skip::Failed(error.to_string()))?;
             let started = std::time::Instant::now();
-            let compiled = super::compiled(&folder, compile)?;
+            let compiled = match super::compiled(&folder, compile) {
+                Ok(compiled) => compiled,
+                Err(Skip::NotInstalled) if super::uses_default_folder() => {
+                    super::super::super::model::start_install_v2();
+                    return Err(Skip::ModelMissing);
+                }
+                Err(skip) => return Err(skip),
+            };
             let read = |name: &str| std::fs::read_to_string(folder.join(name));
             let tokenizer = read(TOKENIZER)
                 .map_err(|error| error.to_string())
@@ -322,9 +413,7 @@ mod core_ml {
             // person talking, so their dictation gets a warm one.
             let loaded_ms = started.elapsed().as_millis() as u64;
             let warm_up: Vec<String> = super::WARM_UP.split(' ').map(str::to_owned).collect();
-            if let Err(error) = super::score(&warm, &warm_up, run) {
-                tracing::warn!(%error, "the cleanup v2 model's warm-up run failed");
-            }
+            super::score(&warm, &warm_up, run).map_err(Skip::Failed)?;
             tracing::info!(
                 elapsed_ms = loaded_ms,
                 warm_up_ms = started.elapsed().as_millis() as u64 - loaded_ms,
@@ -337,6 +426,14 @@ mod core_ml {
 
         fn run(warm: &Self::Model, words: &Vec<String>) -> Result<super::Scored, String> {
             super::score(warm, words, run)
+        }
+
+        fn run_before(
+            warm: &Self::Model,
+            words: &Vec<String>,
+            deadline: std::time::Instant,
+        ) -> Result<super::Scored, String> {
+            super::score_before(warm, words, Some(deadline), run)
         }
 
         /// Labs › Free memory when idle's time, while that lab is on.
@@ -411,6 +508,17 @@ mod tests {
         assert_ne!(second, first);
         assert!(!first.exists());
 
+        // Updating weights alone must invalidate the cache with an identical manifest.
+        std::fs::create_dir_all(package.join("Data/weights")).unwrap();
+        let weights = package.join("Data/weights/weight.bin");
+        std::fs::write(&weights, b"old weights").unwrap();
+        let third = compiled(&folder, write).unwrap();
+        std::fs::write(&weights, b"new weights").unwrap();
+        let fourth = compiled(&folder, write).unwrap();
+        assert_ne!(third, fourth);
+        assert!(!third.exists());
+        assert_eq!(compiled(&folder, never).unwrap(), fourth);
+
         // A failed compile leaves nothing behind.
         std::fs::write(package.join("Manifest.json"), "{\"three\": 3}").unwrap();
         let failing = |_: &Path, staging: &Path| -> Result<(), String> {
@@ -455,5 +563,60 @@ mod tests {
         assert_eq!(firsts, [259.0, 257.0, 259.0, 258.0]);
         let short = |_: &(), _: &[i32]| -> Result<Vec<WordLogits>, String> { Ok(Vec::new()) };
         assert!(score(&warm, &words, short).is_err());
+    }
+    #[test]
+    fn overlapping_windows_choose_central_emissions_and_refuse_expired_or_nan_runs() {
+        use std::cell::Cell;
+        let warm = Warm {
+            model: (),
+            tokenizer: super::super::bpe::tests::tiny(),
+            settings: Settings {
+                decode: Decode::default(),
+                max_tokens: 34,
+            },
+        };
+        let words = vec!["hello".to_owned(); 64];
+        let runs = Cell::new(0);
+        let echo = |_: &(), ids: &[i32]| {
+            runs.set(runs.get() + 1);
+            Ok(ids
+                .iter()
+                .enumerate()
+                .map(|(i, _)| WordLogits {
+                    action: [i as f32; ACTIONS],
+                    punct: [0.; PUNCTS],
+                    case: [0.; CASES],
+                    span: [0.; SPANS],
+                })
+                .collect())
+        };
+        let scored = score(&warm, &words, echo).unwrap();
+        assert_eq!(runs.get(), 3);
+        assert_eq!(scored.words.len(), 64);
+        assert_eq!(scored.words[23].action[0], 24.);
+        assert_eq!(scored.words[24].action[0], 9.);
+        assert_eq!(scored.words[40].action[0], 9.);
+        assert!(
+            score_before(
+                &warm,
+                &words,
+                Some(std::time::Instant::now()),
+                |_, _| panic!("expired work ran")
+            )
+            .is_err()
+        );
+        assert!(
+            score(&warm, &words, |_, ids| Ok(vec![
+                WordLogits {
+                    action: [f32::NAN; ACTIONS],
+                    punct: [0.; PUNCTS],
+                    case: [0.; CASES],
+                    span: [0.; SPANS],
+                };
+                ids.len()
+            ]))
+            .unwrap_err()
+            .contains("non-finite")
+        );
     }
 }

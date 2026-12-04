@@ -191,6 +191,10 @@ pub const BOTH_SIDES_WINDOW: Duration = Duration::from_millis(80);
 const MINIMUM_PARAKEET_DURATION: Duration = Duration::from_millis(1500);
 const INITIAL_RECORDING_CAPACITY: Duration = Duration::from_secs(10);
 pub(crate) const PARAKEET_SAMPLE_RATE: u32 = 16_000;
+/// Hard ceiling on one continuous dictation capture (30 minutes / ~115 MB at
+/// 16 kHz `f32`), so a hands-free capture left open cannot grow unboundedly.
+pub const MAX_RECORDING_DURATION: Duration = Duration::from_secs(30 * 60);
+pub const MAX_RECORDING_SAMPLES: usize = PARAKEET_SAMPLE_RATE as usize * 60 * 30;
 /// A capture whose loudest 30 ms window reaches this level is transcribed, or
 /// handed to the speech detector, because models hallucinate closing phrases
 /// such as "thank you" on silence. Below it the clip's own noise floor decides
@@ -765,6 +769,8 @@ struct Recording {
     /// This capture already logged why it has no live stream, so the retry
     /// on every audio chunk never repeats it.
     stream_refusal_logged: bool,
+    pub(super) limit_reached: bool,
+    limit_notified: bool,
     /// Whether this recording's stream should show the live text plate,
     /// decided once when the stream opens so toggling Labs › Live text
     /// mid-capture changes nothing.
@@ -831,6 +837,8 @@ impl Recording {
             pause_chunks: None,
             feed_limit: None,
             stream_refusal_logged: false,
+            limit_reached: false,
+            limit_notified: false,
             show_live_text: false,
             voice: VoiceTrack::default(),
             live_text: None,
@@ -845,28 +853,47 @@ impl Recording {
         })
     }
 
-    fn push(&mut self, mut samples: &[f32]) {
-        self.source_samples += samples.len();
-        let Some(resampler) = &mut self.resampler else {
-            self.samples.extend_from_slice(samples);
-            return;
-        };
+    fn max_source_samples(&self) -> usize {
+        self.source_rate as usize * 60 * 30
+    }
 
-        while !samples.is_empty() {
-            let take = samples
-                .len()
-                .min(Self::CHUNK_SIZE - self.input_buffer.len());
-            self.input_buffer.extend_from_slice(&samples[..take]);
-            samples = &samples[take..];
-            if self.input_buffer.len() == Self::CHUNK_SIZE {
-                self.samples
-                    .extend(resample_chunk(resampler, &self.input_buffer, false));
-                self.input_buffer.clear();
+    fn push(&mut self, samples: &[f32]) -> usize {
+        let max_source = self.max_source_samples();
+        let accepted = samples
+            .len()
+            .min(max_source.saturating_sub(self.source_samples));
+        let mut samples = &samples[..accepted];
+        self.source_samples += accepted;
+        if let Some(resampler) = &mut self.resampler {
+            let max_buf = MAX_RECORDING_SAMPLES + resampler.output_delay();
+            while !samples.is_empty() {
+                let take = samples
+                    .len()
+                    .min(Self::CHUNK_SIZE - self.input_buffer.len());
+                self.input_buffer.extend_from_slice(&samples[..take]);
+                samples = &samples[take..];
+                if self.input_buffer.len() == Self::CHUNK_SIZE {
+                    let out = resample_chunk(resampler, &self.input_buffer, false);
+                    let room = max_buf.saturating_sub(self.samples.len());
+                    self.samples.extend_from_slice(&out[..out.len().min(room)]);
+                    self.input_buffer.clear();
+                }
             }
+        } else {
+            let room = MAX_RECORDING_SAMPLES.saturating_sub(self.samples.len());
+            self.samples
+                .extend_from_slice(&samples[..samples.len().min(room)]);
         }
+        if self.source_samples >= max_source || self.recorded_samples() >= MAX_RECORDING_SAMPLES {
+            self.limit_reached = true;
+        }
+        accepted
     }
 
     fn push_through(&mut self, samples: &[f32], captured_through: CaptureInstant) {
+        if self.limit_reached {
+            return;
+        }
         if let Some(previous) = self.recorded_through {
             let captured_from = captured_through.sub_frames(samples.len(), self.source_rate);
             self.max_chunk_gap = self
@@ -875,9 +902,11 @@ impl Recording {
         }
         let skip = self.skip_samples.min(samples.len());
         self.skip_samples -= skip;
-        self.push(&samples[skip..]);
+        let candidate = &samples[skip..];
+        let accepted = self.push(candidate);
         self.track_voice();
-        self.recorded_through = Some(captured_through);
+        let unaccepted = candidate.len() - accepted;
+        self.recorded_through = Some(captured_through.sub_frames(unaccepted, self.source_rate));
     }
 
     /// Classifies the 16 kHz audio the voice track has not seen, in
@@ -973,8 +1002,9 @@ impl Recording {
                 .saturating_sub(samples_for(post_release, self.source_rate));
         }
         if let Some(resampler) = &mut self.resampler {
-            let expected_samples =
-                self.source_samples * PARAKEET_SAMPLE_RATE as usize / self.source_rate as usize;
+            let expected_samples = ((self.source_samples as u64 * u64::from(PARAKEET_SAMPLE_RATE)
+                / u64::from(self.source_rate)) as usize)
+                .min(MAX_RECORDING_SAMPLES);
             if !self.input_buffer.is_empty() {
                 self.samples
                     .extend(resample_chunk(resampler, &self.input_buffer, true));
@@ -989,7 +1019,8 @@ impl Recording {
             self.samples.drain(..output_delay.min(self.samples.len()));
             self.samples.truncate(expected_samples);
         } else {
-            self.samples.truncate(self.source_samples);
+            self.samples
+                .truncate(self.source_samples.min(MAX_RECORDING_SAMPLES));
         }
         self.samples
     }
@@ -1230,8 +1261,13 @@ impl DictationCapture {
     /// prevention) before the capture finishes, and runs `then` once a muted
     /// output is audible again. A recording that never became intentional
     /// cannot start the environment afterwards.
+    /// Takes the active recording's environment session, if one started, so a
+    /// Bluetooth finish can drain the tail and close the microphone before
+    /// resuming paused media.
     #[cfg(target_os = "macos")]
-    pub fn end_recording_environment_then(&mut self, then: impl FnOnce() + Send + Sync + 'static) {
+    pub(crate) fn take_recording_environment(
+        &mut self,
+    ) -> Option<crate::audio::recording_environment::RecordingEnvironmentSession> {
         let environment = self.recording.as_mut().map(|recording| {
             std::mem::replace(
                 &mut recording.environment,
@@ -1239,8 +1275,16 @@ impl DictationCapture {
             )
         });
         match environment {
-            Some(RecordingEnvironmentState::Active { _session: session }) => session.end_then(then),
-            _ => then(),
+            Some(RecordingEnvironmentState::Active { _session: session }) => Some(session),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn end_recording_environment_then(&mut self, then: impl FnOnce() + Send + Sync + 'static) {
+        match self.take_recording_environment() {
+            Some(session) => session.end_then(then),
+            None => then(),
         }
     }
 
@@ -1366,6 +1410,46 @@ impl DictationCapture {
         recording.show_live_text = recording.stream.is_some()
             && (crate::labs::live_text() || crate::dictation::live_text::board_demanded());
         recording.feed_stream();
+    }
+
+    /// Whether the active recording has reached [`MAX_RECORDING_SAMPLES`].
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_at_limit(&self) -> bool {
+        self.recording
+            .as_ref()
+            .is_some_and(|recording| recording.limit_reached)
+    }
+
+    /// Returns `true` once when the active recording reaches
+    /// [`MAX_RECORDING_SAMPLES`], so a hands-free host auto-finishes it.
+    pub fn take_limit_reached(&mut self) -> bool {
+        let Some(recording) = &mut self.recording else {
+            return false;
+        };
+        if recording.limit_reached && !recording.limit_notified {
+            recording.limit_notified = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Finishes the active recording cleanly once it reaches
+    /// [`MAX_RECORDING_SAMPLES`], returning the capped 30-minute clip.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn finish_if_at_limit(&mut self) -> Option<DictationClip> {
+        let ended_at = self
+            .recording
+            .as_ref()
+            .filter(|r| r.limit_reached)
+            .map(|r| {
+                r.recorded_through
+                    .unwrap_or(r.started_at + MAX_RECORDING_DURATION)
+            })?;
+        match self.finish_with_tail(ended_at, Duration::ZERO) {
+            Finish::Transcribe(clip) => Some(clip),
+            Finish::Discard => None,
+        }
     }
 
     #[cfg(test)]
@@ -2821,13 +2905,13 @@ mod tests {
             "dropping unused pause chunks sends no CancelChunks"
         );
 
-        // Long capture (~14 s with a 600 ms pause after 11 s): seals 1 chunk
+        // Long capture (~16 s with an 800 ms pause after 13 s): seals 1 chunk
         // while recording and respects limit_stream_to on release.
         capture.start(through + Duration::from_secs(1));
         let long_start = through + Duration::from_secs(1);
         assert!(capture.become_intentional(long_start + MINIMUM_HOLD_DURATION));
         capture.begin_stream(&engine);
-        let long_audio = utterance(&[(11_000, 600), (2_500, 0)], -70.0);
+        let long_audio = utterance(&[(13_000, 800), (2_500, 0)], -70.0);
         let mut through = long_start;
         for chunk in long_audio.chunks(1_600) {
             through = through + Duration::from_millis(100);
@@ -2843,5 +2927,42 @@ mod tests {
             commands.try_recv(),
             Ok(Command::CancelChunks { .. })
         ));
+    }
+
+    #[test]
+    fn hands_free_capture_caps_samples_at_thirty_minutes_and_auto_finishes_cleanly() {
+        assert_eq!(MAX_RECORDING_SAMPLES, 16_000 * 60 * 30);
+        let mut capture = DictationCapture::new(16_000);
+        let origin = CaptureInstant::from_nanos(1_000_000_000);
+        capture.start_programmatic_at(origin);
+        assert!(capture.is_recording());
+        assert!(!capture.is_at_limit());
+
+        // Feed 29 minutes in 1-minute blocks: still below the 30-minute cap.
+        let minute = vec![0.25_f32; 16_000 * 60];
+        for m in 1..=29u64 {
+            capture.ingest(&minute, origin + Duration::from_secs(m * 60));
+        }
+        assert!(!capture.is_at_limit());
+        assert!(!capture.take_limit_reached());
+        assert!(capture.finish_if_at_limit().is_none());
+
+        // Minute 30 hits the cap; extra audio beyond 30 minutes is ignored.
+        capture.ingest(&minute, origin + Duration::from_secs(30 * 60));
+        assert!(capture.is_at_limit());
+        assert!(capture.take_limit_reached());
+        assert!(
+            !capture.take_limit_reached(),
+            "auto-finish notification fires once per capture"
+        );
+        capture.ingest(&minute, origin + Duration::from_secs(31 * 60));
+        assert_eq!(capture.recorded_from(0).len(), MAX_RECORDING_SAMPLES);
+
+        let clip = capture
+            .finish_if_at_limit()
+            .expect("auto-finishes cleanly at 30 minutes");
+        assert!(!capture.is_recording());
+        let samples = clip.into_transcription_samples();
+        assert_eq!(samples.len(), MAX_RECORDING_SAMPLES);
     }
 }

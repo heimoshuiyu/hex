@@ -72,6 +72,19 @@ pub(super) struct Capabilities {
     pub(super) typed_text: bool,
     /// Console dictation can capture the frontmost window without a picker.
     pub(super) remote_screenshot: bool,
+    /// Words on screen: read names and terms visible in the focused window
+    /// through Accessibility as temporary vocabulary (macOS).
+    pub(super) screen_vocabulary: bool,
+    /// Learn from corrections: watch the pasted field through Accessibility
+    /// and add corrected names to Vocabulary (macOS).
+    pub(super) learn_from_corrections: bool,
+    /// Speaker names: read who is speaking in Slack huddles to name remote
+    /// speakers in meeting transcripts (macOS Accessibility, Windows UI
+    /// Automation).
+    pub(super) meeting_speaker_names: bool,
+    /// Import audio: decode a local audio file into a meeting in Meetings
+    /// (macOS AVFoundation bridge).
+    pub(super) meeting_import: bool,
 }
 
 impl Capabilities {
@@ -93,6 +106,10 @@ impl Capabilities {
         app_model_switching: false,
         typed_text: true,
         remote_screenshot: true,
+        screen_vocabulary: false,
+        learn_from_corrections: false,
+        meeting_speaker_names: false,
+        meeting_import: false,
     };
 
     pub(super) const MACOS: Self = Self {
@@ -113,6 +130,10 @@ impl Capabilities {
         app_model_switching: true,
         typed_text: false,
         remote_screenshot: cfg!(hex_capture),
+        screen_vocabulary: true,
+        learn_from_corrections: true,
+        meeting_speaker_names: true,
+        meeting_import: true,
     };
 
     pub(super) const WINDOWS: Self = Self {
@@ -133,6 +154,10 @@ impl Capabilities {
         app_model_switching: true,
         typed_text: false,
         remote_screenshot: true,
+        screen_vocabulary: false,
+        learn_from_corrections: false,
+        meeting_speaker_names: true,
+        meeting_import: false,
     };
 
     /// This OS's capabilities, with the rows its window host decides.
@@ -960,12 +985,34 @@ const DIFFERENCES: &[(&str, Difference)] = &[
              would need their own adapters",
         ),
     ),
+    (
+        "screen_vocabulary",
+        Difference::Pending(
+            "only macOS reads terms from the focused window through Accessibility so far",
+        ),
+    ),
+    (
+        "learn_from_corrections",
+        Difference::Pending(
+            "only macOS watches the pasted text field through Accessibility so far",
+        ),
+    ),
+    (
+        "meeting_speaker_names",
+        Difference::Pending(
+            "macOS reads call-app speakers through Accessibility and Windows through UI              Automation; Linux has no call-app speaker reader yet",
+        ),
+    ),
+    (
+        "meeting_import",
+        Difference::Pending("only macOS links the AVFoundation audio-import decoder bridge so far"),
+    ),
 ];
 
 impl Capabilities {
     /// Every capability by name. Destructuring makes a new capability a
     /// compile error here until it is named.
-    pub(super) fn fields(self) -> [(&'static str, bool); 16] {
+    pub(super) fn fields(self) -> [(&'static str, bool); 20] {
         let Self {
             os: _,
             meetings,
@@ -984,6 +1031,10 @@ impl Capabilities {
             app_model_switching,
             typed_text,
             remote_screenshot,
+            screen_vocabulary,
+            learn_from_corrections,
+            meeting_speaker_names,
+            meeting_import,
         } = self;
         [
             ("meetings", meetings),
@@ -1002,6 +1053,10 @@ impl Capabilities {
             ("app_model_switching", app_model_switching),
             ("typed_text", typed_text),
             ("remote_screenshot", remote_screenshot),
+            ("screen_vocabulary", screen_vocabulary),
+            ("learn_from_corrections", learn_from_corrections),
+            ("meeting_speaker_names", meeting_speaker_names),
+            ("meeting_import", meeting_import),
         ]
     }
 }

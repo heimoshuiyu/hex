@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(any(debug_assertions, test))]
+#[cfg(debug_assertions)]
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::{Result, eyre};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -958,7 +958,7 @@ fn summarize_with(
         return Err(eyre!("{reason}"));
     }
     let never = AtomicBool::new(false);
-    if crate::labs::live_chapters() {
+    if crate::app_settings::meeting_live_chapters() {
         super::chapters::refine_meeting(directory, &entries, &never);
     }
     // Read at each generation, so Regenerate summary uses the current list.

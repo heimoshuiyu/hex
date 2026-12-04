@@ -36,6 +36,15 @@ pub(super) trait Runtime: Clone + Send + 'static {
     /// One run over one input.
     fn run(model: &Self::Model, input: &Self::Input) -> Result<Self::Output, String>;
 
+    /// Runtimes with multiple windows check the request's deadline between runs.
+    fn run_before(
+        model: &Self::Model,
+        input: &Self::Input,
+        _deadline: Instant,
+    ) -> Result<Self::Output, String> {
+        Self::run(model, input)
+    }
+
     /// How long a loaded model may sit unused before it is freed, when it
     /// may not stay loaded for good.
     fn idle(&self) -> Option<Duration>;
@@ -153,6 +162,7 @@ impl<R: Runtime> Tagger<R> {
 /// idle too long is freed, and the next job loads it again.
 fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, loaded: &AtomicBool) {
     let mut model = None;
+    let mut failed: Option<(Instant, Skip)> = None;
     loop {
         let job = match runtime.idle().filter(|_| model.is_some()) {
             Some(idle) => match inbox.recv_timeout(idle) {
@@ -170,12 +180,22 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
             },
         };
         if model.is_none() {
+            if let Some((at, skip)) = &failed
+                && at.elapsed() < Duration::from_secs(2)
+            {
+                if let Some(request) = job {
+                    let _ = request.reply.send(Err(skip.clone()));
+                }
+                continue;
+            }
             match runtime.load() {
                 Ok(ready) => {
+                    failed = None;
                     model = Some(ready);
                     loaded.store(true, Ordering::Release);
                 }
                 Err(skip) => {
+                    failed = Some((Instant::now(), skip.clone()));
                     if let Some(request) = job {
                         let _ = request.reply.send(Err(skip));
                     }
@@ -205,7 +225,7 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
                     aborted_late = true;
                     return None;
                 }
-                Some(R::run(model, input))
+                Some(R::run_before(model, input, request.deadline))
             })
             .collect::<Result<Vec<_>, _>>();
         if aborted_late || request.reply.send(scores.map_err(Skip::Failed)).is_err() {
@@ -221,10 +241,10 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
     }
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
-pub(super) use core_ml::CoreMl;
+#[cfg(all(target_os = "macos", test))]
+pub(super) use core_ml::run;
 #[cfg(target_os = "macos")]
-pub(super) use core_ml::{Loaded, compile, load, run, take_error};
+pub(super) use core_ml::{Loaded, compile, load, take_error};
 
 /// Core ML on the CPU, behind the C bridge in `cleanup_tagger.swift`.
 #[cfg(target_os = "macos")]
@@ -251,50 +271,6 @@ mod core_ml {
         ) -> bool;
         fn hex_cleanup_tagger_release(tagger: *mut c_void);
         fn hex_cleanup_tagger_free_string(string: *mut c_char);
-    }
-
-    /// The pinned model, loaded from where `model` installs it.
-    #[cfg(not(test))]
-    #[derive(Clone, Copy)]
-    pub(in crate::dictation::cleanup) struct CoreMl;
-
-    #[cfg(not(test))]
-    impl super::Runtime for CoreMl {
-        type Model = Loaded;
-        type Input = super::Chunk;
-        type Output = Vec<f32>;
-
-        fn load(&self) -> Result<Loaded, super::Skip> {
-            use super::super::model;
-            use super::Skip;
-            let folder = model::folder().map_err(|error| Skip::Failed(error.to_string()))?;
-            let Some(compiled) = model::installed(&model::TAGGER, &folder) else {
-                model::start_install();
-                return Err(Skip::ModelMissing);
-            };
-            let started = std::time::Instant::now();
-            let loaded = load(&compiled).map_err(|error| {
-                tracing::warn!(%error, "could not load the cleanup model");
-                // A compiled model Core ML cannot load is compiled again.
-                let _ = std::fs::remove_dir_all(&compiled);
-                model::start_install();
-                Skip::Failed(error)
-            })?;
-            tracing::info!(
-                elapsed_ms = started.elapsed().as_millis() as u64,
-                "the cleanup model is loaded"
-            );
-            Ok(loaded)
-        }
-
-        fn run(model: &Loaded, chunk: &super::Chunk) -> Result<Vec<f32>, String> {
-            run(model, &chunk.input_ids(), chunk.length())
-        }
-
-        /// Labs › Free memory when idle's time, while that lab is on.
-        fn idle(&self) -> Option<std::time::Duration> {
-            crate::labs::unload_idle()
-        }
     }
 
     /// One loaded Core ML model, freed when dropped.
@@ -334,6 +310,7 @@ mod core_ml {
 
     /// One run over a chunk's padded ids: a DELETE logit for each of its
     /// `length` real tokens.
+    #[cfg(test)]
     pub(in crate::dictation::cleanup) fn run(
         model: &Loaded,
         input_ids: &[i32],
@@ -446,6 +423,7 @@ mod tests {
 
         fn load(&self) -> Result<StubModel, Skip> {
             if self.missing {
+                self.loads.fetch_add(1, Ordering::SeqCst);
                 return Err(Skip::ModelMissing);
             }
             std::thread::sleep(self.load_time);
@@ -559,19 +537,22 @@ mod tests {
 
     #[test]
     fn a_model_that_is_not_installed_or_cannot_run_says_so() {
-        let missing = Tagger::new(Stub {
+        let stub = Stub {
             missing: true,
             ..Default::default()
-        });
+        };
+        let missing = Tagger::new(stub.clone());
         assert_eq!(
             missing.score(chunks("um hello"), soon()),
             Err(Skip::ModelMissing)
         );
-        // Asked again, it looks again.
+        // A repeated request receives the cached failure without another load.
         assert_eq!(
             missing.score(chunks("um hello"), soon()),
             Err(Skip::ModelMissing)
         );
+
+        assert_eq!(stub.loads.load(Ordering::SeqCst), 1);
 
         let failing = Tagger::new(Stub {
             fails: true,
@@ -607,13 +588,15 @@ mod tests {
 
         // A multi-chunk request that misses its deadline after chunk 0 skips remaining chunks.
         let slow = Stub {
-            run_time: Duration::from_millis(40),
+            run_time: Duration::from_millis(120),
             ..Default::default()
         };
         let slow_tagger = Tagger::new(slow.clone());
+        slow_tagger.warm();
+        eventually(&slow.loads, 1);
         let many = vec!["word"; 300].join(" ");
         assert_eq!(
-            slow_tagger.score(chunks(&many), Instant::now() + Duration::from_millis(20)),
+            slow_tagger.score(chunks(&many), Instant::now() + Duration::from_millis(60)),
             Err(Skip::Late)
         );
         assert!(slow_tagger.score(chunks("um hello"), soon()).is_ok());

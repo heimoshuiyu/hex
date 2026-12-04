@@ -10,6 +10,10 @@ protocol AudioSessionControlling: AnyObject {
     var microphones: [Microphone] { get }
     /// The inputs currently active on the audio route.
     var currentInputs: [Microphone] { get }
+    /// Whether the active Bluetooth input port has full-bandwidth high-quality recording enabled
+    /// (`bluetoothMicrophoneExtension?.highQualityRecording.isEnabled` on iOS 26+); nil when no
+    /// Bluetooth microphone extension applies.
+    var isBluetoothHighQualityRecordingEnabled: Bool? { get }
     func setCategory(
         _ category: AVAudioSession.Category,
         mode: AVAudioSession.Mode,
@@ -18,6 +22,14 @@ protocol AudioSessionControlling: AnyObject {
     /// Records from `microphone`, or from iOS's choice for nil.
     func prefer(_ microphone: Microphone?) throws
     func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws
+    func setAllowHapticsAndSystemSoundsDuringRecording(_ inValue: Bool) throws
+    func setPrefersNoInterruptionsFromSystemAlerts(_ inValue: Bool) throws
+}
+
+extension AudioSessionControlling {
+    var isBluetoothHighQualityRecordingEnabled: Bool? { nil }
+    func setAllowHapticsAndSystemSoundsDuringRecording(_ inValue: Bool) throws {}
+    func setPrefersNoInterruptionsFromSystemAlerts(_ inValue: Bool) throws {}
 }
 
 extension AVAudioSession: AudioSessionControlling {
@@ -27,6 +39,12 @@ extension AVAudioSession: AudioSessionControlling {
 
     var currentInputs: [Microphone] {
         currentRoute.inputs.map(Microphone.init)
+    }
+
+    var isBluetoothHighQualityRecordingEnabled: Bool? {
+        guard #available(iOS 26.0, *) else { return nil }
+        return currentRoute.inputs.first { $0.bluetoothMicrophoneExtension != nil }?
+            .bluetoothMicrophoneExtension?.highQualityRecording.isEnabled
     }
 
     func prefer(_ microphone: Microphone?) throws {

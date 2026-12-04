@@ -5,6 +5,7 @@ import java.security.MessageDigest
 import ly.anoma.hex.keyboard.HeldDeleteWords
 import ly.anoma.hex.keyboard.HoldDelay
 import ly.anoma.hex.keyboard.KeyClick
+import ly.anoma.hex.keyboard.KeyVibration
 import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.keyboard.KeyColor
 import ly.anoma.hex.speech.Spoken
@@ -162,6 +163,11 @@ internal class TypingPreferences(context: Context) {
     var letterSpaces: Boolean
         get() = prefs.getBoolean(LETTER_SPACES, false)
         set(value) { prefs.edit().putBoolean(LETTER_SPACES, value).apply() }
+    /** Labs › Keyboard › Whole word one key off: a spelling no dictionary knows is also read with all its taps moved by
+     * one key ([ShiftedHand], #3378). Off by default. */
+    var shiftedWords: Boolean
+        get() = prefs.getBoolean(SHIFTED_WORDS, false)
+        set(value) { prefs.edit().putBoolean(SHIFTED_WORDS, value).apply() }
     /** Labs › Keyboard › Clipboard history: the last texts copied, kept on this phone and offered in the Hex menu
      * ([ly.anoma.hex.keyboard.ClipboardHistory]). Off by default; off, the clipboard is never read for it. */
     var clipboardHistory: Boolean
@@ -198,6 +204,18 @@ internal class TypingPreferences(context: Context) {
         set(value) { prefs.edit().putInt(KEY_CLICK_PERCENT, KeyClick.clamp(value)).apply() }
     /** The percent the keys click at, or null for the phone's own level (the lab off). */
     val clickPercent: Int? get() = if (keyClickVolume) keyClickPercent else null
+    /** Labs › Keyboard › Keypress vibration strength: typing taps at [keyVibrationPercent] of the vibrator's range
+     * instead of its default tap, on phones with amplitude control (#3319). Off by default. */
+    var keyVibration: Boolean
+        get() = prefs.getBoolean(KEY_VIBRATION, false)
+        set(value) { prefs.edit().putBoolean(KEY_VIBRATION, value).apply() }
+    /** Labs › Keyboard › Keypress vibration strength's slider, [KeyVibration.MIN]–[KeyVibration.MAX]%; kept while
+     * the lab is off. */
+    var keyVibrationPercent: Int
+        get() = KeyVibration.clamp(prefs.getInt(KEY_VIBRATION_PERCENT, KeyVibration.DEFAULT))
+        set(value) { prefs.edit().putInt(KEY_VIBRATION_PERCENT, KeyVibration.clamp(value)).apply() }
+    /** The percent typing taps play at, or null for the usual tap (the lab off). */
+    val vibrationPercent: Int? get() = if (keyVibration) keyVibrationPercent else null
     /** Labs › Keyboard › Voice-only mode: a "voice" subtype other keyboards switch to for dictation
      * alone, off by default. */
     var voiceOnly: Boolean
@@ -270,6 +288,7 @@ internal class TypingPreferences(context: Context) {
         const val FAST_TAPS = "fastTaps"
         const val FAST_TAPS_GAIN = "fastTapsGain"
         const val LETTER_SPACES = "letterSpaces"
+        const val SHIFTED_WORDS = "shiftedWords"
         const val USE_IMPORTED_WORDS = "importedWords"
         /** A counter [ImportedWords] bumps whenever the imported list changes, so the keyboard reads it again. */
         const val IMPORTED_WORDS = "importedWordsRevision"
@@ -286,6 +305,8 @@ internal class TypingPreferences(context: Context) {
         const val VOLUME_IN_MENU = "volumeInMenu"
         const val KEY_CLICK_VOLUME = "keyClickVolume"
         const val KEY_CLICK_PERCENT = "keyClickPercent"
+        const val KEY_VIBRATION = "keyVibration"
+        const val KEY_VIBRATION_PERCENT = "keyVibrationPercent"
         const val KEY_COLORS = "keyColors"
         const val KEY_COLOR = "keyColor"
         const val TEST_KEYBOARD_ON_HOME = "testKeyboardOnHome"

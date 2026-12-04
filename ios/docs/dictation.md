@@ -254,7 +254,9 @@ and Type as I speak's, the two switches it replaced): **Off**, **In bar** (the d
 or **Into field**. **In bar**: the full keyboard's keys go and the words so far take their place
 under the recording bar (`LiveDictationPreviewView`), the settled words in the keys'
 ink and the tail the recogniser may still change muted, the newest line in view with
-whole lines above it. It takes every touch where the keys were, so nothing types while
+whole lines above it. On the split keyboard (the Duo unfolded) the bar and the words
+keep a centred column no wider than 600 pt, ✕ and ✓ at its end, rather than reaching
+the two halves' edges. It takes every touch where the keys were, so nothing types while
 it shows, and a tap on the words finishes the dictation as ✓ does (✕ is still the only
 way to throw one away). Only a tap, by the keys' own measures: a touch that moves more
 than a key's slop (`FullKeyboardEngine.accentSlop`, 10 pt) or is held as long as a key
@@ -1021,10 +1023,15 @@ app, a warm session and the Action Button each kept 59.8 s.
   the iPhone's hears the speakers and the road), else the iPhone's, so AirPods
   and other Bluetooth headphones keep playing at full quality and nothing
   waits for call audio; **iPhone** always the built-in one; **Bluetooth** also
-  Bluetooth hands-free microphones (AirPods, Bluetooth car kits, which iOS
-  can't tell from headphones), in call audio (8–16 kHz) and still mixing. Only
-  Bluetooth adds `allowBluetoothHFP`, and the input is always set
-  explicitly. The warm keepalive stays on the iPhone's microphone whatever the
+  Bluetooth microphones (AirPods, Bluetooth car kits, which iOS can't tell from
+  headphones) while still mixing. On iOS 26+ without Voice Isolation, Bluetooth
+  records in `.default` mode with `bluetoothHighQualityRecording` alongside
+  `allowBluetoothHFP` (and `setPrefersNoInterruptionsFromSystemAlerts(true)`,
+  reset on teardown), so supported AirPods capture full-bandwidth bidirectional
+  audio and other headsets or car kits fall back to HFP call audio (8–16 kHz);
+  Voice Isolation keeps `.voiceChat`. Only Bluetooth adds `allowBluetoothHFP`,
+  and the input is always set explicitly. The warm keepalive stays on the
+  iPhone's microphone whatever the
   choice, so a warm session never holds a car or headset in call audio between
   dictations; a dictation moves to its input as it starts (a Bluetooth
   headset's call link can take 0.5–2 s, unmeasured here). The setting replaced

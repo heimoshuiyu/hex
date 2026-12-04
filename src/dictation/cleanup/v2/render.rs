@@ -43,11 +43,44 @@ const IMMEDIATE_STUTTER_WORDS: &[&str] = &[
     "the", "a", "an", "and", "but", "or", "because", "although", "unless", "whether", "our",
     "your", "their", "its", "i", "we", "she", "they", "i'm", "we're", "you're", "they're", "it's",
     "that's", "there's", "i've", "we've", "you've", "they've", "i'd", "we'd", "you'd", "they'd",
-    "i'll", "we'll", "you'll", "they'll",
+    "i'll", "we'll", "you'll", "they'll", "how", "what", "why", "where", "when", "who",
 ];
 /// Negative and auxiliary contractions that also cannot repeat side by side
 /// without a pause ("Don't don't do that"), collapsed only without the comma
 /// that marks an emphatic repeat ("Don't, don't!").
+/// Closed-class left-glue words (articles, determiners, prepositions,
+/// auxiliaries, modals) that never take a comma before a direct lowercase
+/// continuation when a parenthetical filler (", you know,", ", uh,") between
+/// them is deleted.
+const PARENTHETICAL_LEFT_GLUE: &[&str] = &[
+    "the", "a", "an", "my", "our", "your", "his", "her", "their", "its", "this", "these", "those",
+    "some", "any", "every", "each", "to", "of", "in", "on", "at", "for", "with", "from", "by",
+    "about", "into", "onto", "over", "under", "through", "between", "without", "during", "am",
+    "is", "are", "was", "were", "be", "been", "being", "can", "could", "will", "would", "shall",
+    "should", "may", "might", "must", "have", "has", "had", "do", "does", "did", "i'm", "we're",
+    "you're", "they're", "he's", "she's", "it's", "that's", "there's",
+];
+
+/// Words that commonly begin a new clause or coordination after a real comma
+/// ("If we need to, um, we can ship", "compared to, uh, it works fine"), where
+/// the preceding comma must stay even after a parenthetical filler is deleted.
+const PARENTHETICAL_CLAUSE_STARTERS: &[&str] = &[
+    "i", "we", "you", "he", "she", "they", "it", "i'm", "we're", "you're", "they're", "he's",
+    "she's", "it's", "i'll", "we'll", "you'll", "they'll", "i'd", "we'd", "you'd", "they'd",
+    "i've", "we've", "you've", "they've", "and", "but", "or", "so", "yet", "let's", "what", "how",
+    "why", "when", "where", "who", "if", "because", "although", "though", "unless",
+];
+
+fn should_strip_parenthetical_comma(prev: &str, next: &str) -> bool {
+    if !prev.ends_with(',') || starts_upper(next) {
+        return false;
+    }
+    let prev_norm = norm(prev).replace(CURLY, "'");
+    let next_norm = norm(next).replace(CURLY, "'");
+    PARENTHETICAL_LEFT_GLUE.contains(&prev_norm.as_str())
+        && !PARENTHETICAL_CLAUSE_STARTERS.contains(&next_norm.as_str())
+}
+
 const IMMEDIATE_CONTRACTION_STUTTER_WORDS: &[&str] = &[
     "don't",
     "doesn't",
@@ -341,6 +374,63 @@ fn guarded_inner(words: &[&str], tags: &[Tag], decode: &Decode, v22: bool) -> Ve
 /// sentence boundaries.
 fn collapse_immediate_function_stutters(words: &[&str], tags: &[Tag], actions: &mut [Action]) {
     let count = actions.len();
+    // Two-word WH/subject + auxiliary restarts may carry an ASR period.
+    // Require an exact repeated pair and a continuation, never changed polarity.
+    for i in 0..count.saturating_sub(4) {
+        let prefix = norm(words[i]);
+        let aux = norm(words[i + 1]);
+        let subject = matches!(
+            prefix.as_str(),
+            "how"
+                | "what"
+                | "why"
+                | "where"
+                | "when"
+                | "who"
+                | "i"
+                | "we"
+                | "you"
+                | "he"
+                | "she"
+                | "they"
+                | "it"
+        );
+        let auxiliary = matches!(
+            aux.as_str(),
+            "am" | "is"
+                | "are"
+                | "was"
+                | "were"
+                | "do"
+                | "does"
+                | "did"
+                | "can"
+                | "could"
+                | "will"
+                | "would"
+                | "should"
+                | "have"
+                | "has"
+                | "had"
+        ) || IMMEDIATE_CONTRACTION_STUTTER_WORDS.contains(&aux.as_str());
+        let plain = words[i..i + 4].iter().all(|w| {
+            w.trim_end_matches('.')
+                .chars()
+                .all(|c| c.is_alphabetic() || c == '\'')
+        });
+        if (i == 0 || ends_sentence(words[i - 1]))
+            && subject
+            && auxiliary
+            && plain
+            && prefix == norm(words[i + 2])
+            && aux == norm(words[i + 3])
+            && !ends_sentence(words[i + 3])
+            && actions[i..i + 4].iter().all(|a| *a == Action::Keep)
+            && tags[i..i + 4].iter().all(|t| t.span == Span::Outside)
+        {
+            actions[i..i + 2].fill(Action::DeleteRestart);
+        }
+    }
     for index in 0..count.saturating_sub(1) {
         if actions[index] != Action::Keep
             || actions[index + 1] != Action::Keep
@@ -454,12 +544,19 @@ fn render_inner(
     let mut after_gap = false;
     let mut gap_terminal: Option<char> = None;
     let mut gap_end: Option<char> = None;
+    let mut gap_only_fillers = false;
+    let mut gap_ended_in_comma = false;
     let mut sentence_start = true;
     while index < count {
         if actions[index].is_delete() {
             if v22 && actions[index] == Action::DeleteCorrection {
                 deleted_correction.push(words[index]);
             }
+            if !after_gap {
+                gap_only_fillers = true;
+            }
+            gap_only_fillers &= actions[index] == Action::DeleteFiller;
+            gap_ended_in_comma = words[index].ends_with(',');
             after_gap = true;
             gap_end = terminal(words[index]);
             if gap_end.is_some() {
@@ -479,6 +576,16 @@ fn render_inner(
             last.truncate(kept);
             last.push(mark);
             sentence_start = true;
+        } else if v22
+            && after_gap
+            && !decode.apply_case_punct
+            && gap_only_fillers
+            && gap_ended_in_comma
+            && gap_end.is_none()
+            && let Some(last) = out.last_mut()
+            && should_strip_parenthetical_comma(last, words[index])
+        {
+            last.pop();
         }
         let pending_meridiem = if v22 && !deleted_correction.is_empty() {
             let found = super::post::deleted_time_meridiem(&deleted_correction);
@@ -514,6 +621,8 @@ fn render_inner(
             }
             after_gap = false;
             gap_terminal = None;
+            gap_only_fillers = false;
+            gap_ended_in_comma = false;
             index += taken;
             continue;
         }
@@ -539,6 +648,8 @@ fn render_inner(
         }
         after_gap = false;
         gap_terminal = None;
+        gap_only_fillers = false;
+        gap_ended_in_comma = false;
         index += 1;
     }
     if after_gap
@@ -566,9 +677,78 @@ fn render_inner(
             line.push(' ');
         }
     }
-    line.trim().to_owned()
+    super::clock::format_text(line.trim())
 }
 
+/// Model-only ablation: closed-grammar ITN and explicit head edits, with
+/// no guards, stutter collapse, seam repair, or punctuation rescue.
+pub(super) fn render_pure(raw: &str, tags: &[Tag], decode: &Decode) -> String {
+    let words: Vec<_> = raw.split_whitespace().collect();
+    if words.is_empty() {
+        return raw.to_owned();
+    }
+    let offsets: Vec<_> = words
+        .iter()
+        .map(|word| {
+            let start = word.as_ptr() as usize - raw.as_ptr() as usize;
+            start..start + word.len()
+        })
+        .collect();
+    let mut pieces = Vec::new();
+    let mut tails = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        if tags[i].action.is_delete() {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        let formatted = if decode.use_itn
+            && let Span::Begin(kind) = tags[i].span
+        {
+            while end < tags.len() && tags[end].span == Span::Inside(kind) {
+                end += 1;
+            }
+            if tags[i..end].iter().all(|tag| !tag.action.is_delete()) {
+                format_with_punctuation(kind, &words[i..end])
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(piece) = formatted {
+            pieces.push(piece);
+        } else {
+            end = i + 1;
+            pieces.push(
+                if decode.apply_case_punct && !super::safety::case_locked(words[i]) {
+                    recased(words[i], tags[i])
+                } else {
+                    words[i].to_owned()
+                },
+            );
+        }
+        tails.push(end - 1);
+        i = end;
+    }
+    if pieces.is_empty() {
+        return raw.to_owned();
+    }
+    super::clock::clock_times(&mut pieces);
+    let mut out = raw[..offsets[0].start].to_owned();
+    for (at, (piece, &tail)) in pieces.iter().zip(&tails).enumerate() {
+        out.push_str(piece);
+        // Preserve the left survivor's original separator at interior gaps;
+        // preserve the input's trailing whitespace at the end of the line.
+        if at + 1 == pieces.len() {
+            out.push_str(&raw[offsets.last().unwrap().end..]);
+        } else {
+            out.push_str(&raw[offsets[tail].end..offsets[tail + 1].start]);
+        }
+    }
+    super::clock::format_text(&out)
+}
 #[cfg(test)]
 mod tests {
     use super::super::decode::{Punct, Tag};
@@ -1025,6 +1205,70 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_parenthetical_filler_drops_a_stranded_comma_on_left_glue_words() {
+        use Action::{DeleteFiller as F, Keep as K};
+        let decode = Decode::default();
+
+        for (heard, actions, want_v22, want_v20) in [
+            (
+                "Just tell them to, you know, mind meld.",
+                vec![K, K, K, K, F, F, K, K],
+                "Just tell them to mind meld.",
+                "Just tell them to, mind meld.",
+            ),
+            (
+                "We can, uh, ship today.",
+                vec![K, K, F, K, K],
+                "We can ship today.",
+                "We can, ship today.",
+            ),
+            (
+                "The purpose is, you know, for practical things.",
+                vec![K, K, K, F, F, K, K, K],
+                "The purpose is for practical things.",
+                "The purpose is, for practical things.",
+            ),
+            (
+                "The office is on the, uh, third floor.",
+                vec![K, K, K, K, K, F, K, K],
+                "The office is on the third floor.",
+                "The office is on the, third floor.",
+            ),
+            // Real clause/vocative/list commas stay intact.
+            (
+                "Hey Tim, um, are you free?",
+                vec![K, K, F, K, K, K],
+                "Hey Tim, are you free?",
+                "Hey Tim, are you free?",
+            ),
+            (
+                "If we need to, um, we can ship.",
+                vec![K, K, K, K, F, K, K, K],
+                "If we need to, we can ship.",
+                "If we need to, we can ship.",
+            ),
+            (
+                "We checked the logs, um, and it worked.",
+                vec![K, K, K, K, F, K, K, K],
+                "We checked the logs, and it worked.",
+                "We checked the logs, and it worked.",
+            ),
+            // Unclosed gap (no comma at the end of the deleted filler) leaves the comma alone.
+            (
+                "Need to, uh ship today.",
+                vec![K, K, F, K, K],
+                "Need to, ship today.",
+                "Need to, ship today.",
+            ),
+        ] {
+            let words: Vec<&str> = heard.split_whitespace().collect();
+            let tags = tagged(&actions, &vec![Span::Outside; words.len()]);
+            assert_eq!(render_v22(&words, &tags, &decode), want_v22, "{heard}");
+            assert_eq!(render(&words, &tags, &decode), want_v20, "{heard}");
+        }
+    }
+
+    #[test]
     fn runon_punctuation_rescue_promotes_missing_period_before_inverted_questions() {
         let decode = Decode::default();
         let words: Vec<&str> = "we checked the open bugs or issues Is anyone watching the queue"
@@ -1040,6 +1284,44 @@ mod tests {
         assert_eq!(
             render_v22(&words, &tags, &decode),
             "we checked the open bugs or issues. Is anyone watching the queue?"
+        );
+    }
+    #[test]
+    fn verbatim_wh_and_subject_auxiliary_restarts_collapse() {
+        for (raw, expected) in [
+            ("How how does the parser work?", "How does the parser work?"),
+            (
+                "How does how does the parser work?",
+                "How does the parser work?",
+            ),
+            ("I don't. I don't see the logs.", "I don't see the logs."),
+            (
+                "How does how did the parser work?",
+                "How does how did the parser work?",
+            ),
+            ("I don't. I do see the logs.", "I don't. I do see the logs."),
+            (
+                "How? How does the parser work?",
+                "How? How does the parser work?",
+            ),
+            ("I don't. I don't.", "I don't. I don't."),
+            ("Don't, don't!", "Don't, don't!"),
+        ] {
+            let words: Vec<_> = raw.split_whitespace().collect();
+            assert_eq!(
+                render_v22(&words, &vec![Tag::KEEP; words.len()], &Decode::default()),
+                expected,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipped_renderer_formats_anchored_clock_ranges() {
+        let words = ["from", "18", "to", "20,", "30", "local"];
+        assert_eq!(
+            render_v22(&words, &[Tag::KEEP; 6], &Decode::default()),
+            "from 18:00 to 20:30 local"
         );
     }
 }

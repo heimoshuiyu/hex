@@ -246,6 +246,8 @@
     <string name="fast_taps_detail">Hızlı dokunuşları her tuşun çevresinde daha geniş bir alanla okur. Geri aldığınız otomatik düzeltmelerden ve seçtiğiniz düzeltmelerden bu telefonda kendini ayarlar.</string>
     <string name="letter_spaces">Boşluk çubuğunun üstündeki harfler boşluk olsun</string>
     <string name="letter_spaces_detail">Boşluk çubuğunun hemen üstünde basılan bir harf, bir kelimede birkaç kez bile, kaçırdığınız boşluk olabilir</string>
+    <string name="shifted_words">Bir tuş kaymış kelimeler</string>
+    <string name="shifted_words_detail">Eliniz bütün kelime boyunca bir tuş yana kaymışsa, kelime yine de demek istediğiniz şekilde okunabilir</string>
     <string name="adaptive_touch">Uyarlanabilir dokunma</string>
     <string name="adaptive_touch_detail">Her tuşa nereye dokunduğunuzu öğrenir. Bu telefonda kalır ve yazdıklarınızı değil, yalnızca ortalamaları saklar.</string>
     <string name="adaptive_touch_learning">Öğreniyor: %1$d / %2$d dokunma</string>
@@ -272,6 +274,10 @@
     <string name="key_click_volume">Tuş tıklama ses düzeyi</string>
     <string name="key_click_volume_detail">Tuş tıklamasını telefonunkinin yerine sizin ayarladığınız düzeyde çalar. Dokunma seslerini izler</string>
     <string name="key_click_volume_percent">%%%1$d</string>
+    <string name="key_vibration">Tuşa basma titreşim gücü</string>
+    <string name="key_vibration_detail">Tuşa basmaları telefonunkinin yerine sizin ayarladığınız güçte titreştirir. Dokunsal geri bildirimi ve dokunma geri bildirimini izler</string>
+    <string name="key_vibration_unsupported">Bu telefon titreşim gücünü değiştiremiyor, bu yüzden tuşlar varsayılan titreşimi korur</string>
+    <string name="key_vibration_percent">%%%1$d</string>
     <string name="key_colors">Tuş renkleri</string>
     <string name="key_color">Renk</string>
     <string name="key_color_black">Siyah</string>

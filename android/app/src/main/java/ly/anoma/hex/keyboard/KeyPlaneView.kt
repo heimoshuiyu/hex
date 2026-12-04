@@ -53,7 +53,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private fun dp(value: Int) = (value * density).roundToInt()
     private fun px(value: Float) = (value * density).roundToInt()
     private val caps = KeyCaps(context, host.paints, KeyRows.labelBase(resources),
-        haptics = { ime.feedback.haptics }, clickPercent = { ime.feedback.clickPercent })
+        haptics = { ime.feedback.haptics }, clickPercent = { ime.feedback.clickPercent },
+        vibrationPercent = { ime.feedback.vibrationPercent })
     private val ink = caps.ink
     private val modifier = caps.modifier
     private val quiet = caps.paints.quiet
@@ -156,7 +157,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private val holdSpace = Runnable {
         // Not while the emoji search is open: its keys type into the search, and a hold there is a space.
         if (!spaceKey.isPressed || !spaceGesture.still || searching) return@Runnable
-        if (ime.feedback.spaceHoldCursor) { spaceGesture.hold(); tap(context, ime.feedback.haptics, Tap.Press) }
+        if (ime.feedback.spaceHoldCursor) { spaceGesture.hold(); tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent) }
         else { spaceKey.isPressed = false; spaceKey.performLongClick() }
     }
     private val deleteGesture = DeleteGesture(KeyboardMetrics.DELETE_START * density, KeyboardMetrics.DELETE_STEP * density,
@@ -687,7 +688,9 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                         removeCallbacks(repeatDelete)
                         deleteSlide = ime.engine.deleteSlide()
                     }
-                    if (!deleteGesture.still) removeCallbacks(repeatDelete)
+                    // A thumb that drifted off the key stops the repeat before it starts; once it repeats, only the
+                    // lift or the cancel does (a finger held on a key moves a little).
+                    if (!repeated && !deleteGesture.still) removeCallbacks(repeatDelete)
                     deleteSlide?.select(words)
                 }
                 MotionEvent.ACTION_UP -> if (roll.up(v)) lift(typing = true)
@@ -724,7 +727,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             p.setRecentEmojiProvider(recents)
             p.setOnEmojiPickedListener { item ->
                 // Gboard's tap as an emoji is chosen; the picker's own view plays the click.
-                tap(context, ime.feedback.haptics, Tap.Press)
+                tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent)
                 ime.engine.type(item.emoji)
             }
             picker = p; addView(p, if (searchBar != null) 1 else 0, LayoutParams(LayoutParams.MATCH_PARENT, gridHeight))
@@ -759,7 +762,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         if (!emojiOpen || searching) return
         cancelGestures()
         val view = search ?: EmojiSearchView(context, ink, quiet, caps.key, pick = { emoji ->
-            tap(context, ime.feedback.haptics, Tap.Press)
+            tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent)
             ime.engine.typeIntoField(emoji)
             recents.recordSelection(emoji)
         }, close = ::endSearch).also { search = it; addView(it, 0, LayoutParams(LayoutParams.MATCH_PARENT, 0)) }
@@ -853,7 +856,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                             if (!v.isPressed) return@Runnable
                             feedback.hold(k.face, options, default(), ordered())
                             // Labs › Keyboard › Click when a hold opens: the press's click, felt as the options appear.
-                            if (ime.feedback.holdClick && ime.feedback.haptics) tap(context, true, Tap.Press)
+                            if (ime.feedback.holdClick && ime.feedback.haptics) tap(context, true, Tap.Press, ime.feedback.vibrationPercent)
                         }
                         postDelayed(pendingAccents!!, ime.feedback.holdDelay.millis)
                     }

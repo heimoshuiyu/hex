@@ -39,7 +39,7 @@ mod shortcuts;
 mod extra_shortcuts;
 
 pub(super) use self::page::pane;
-pub(super) use self::shortcuts::shortcut_rows;
+pub(super) use self::shortcuts::{keys_button, shortcut_rows};
 
 // ---------------------------------------------------------------------------
 // The basics
@@ -795,6 +795,40 @@ pub(super) fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> 
         )
         .into(),
     );
+    if ui.platform.caps.screen_vocabulary {
+        rows.push(
+            icon_toggle_row(
+                p,
+                "screen-vocabulary",
+                &BOOK,
+                tr("Words on screen"),
+                tr("Names in the window you're dictating into help Hex spell them. Never saved"),
+                settings.screen_vocabulary,
+                |ui: &mut Ui| {
+                    let enabled = !ui.settings.screen_vocabulary;
+                    ui.update(|settings| settings.screen_vocabulary = enabled);
+                },
+            )
+            .into(),
+        );
+    }
+    if ui.platform.caps.learn_from_corrections {
+        rows.push(
+            icon_toggle_row(
+                p,
+                "learn-from-corrections",
+                &BOOK,
+                tr("Learn from corrections"),
+                tr("When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere."),
+                settings.learn_from_corrections,
+                |ui: &mut Ui| {
+                    let enabled = !ui.settings.learn_from_corrections;
+                    ui.update(|settings| settings.learn_from_corrections = enabled);
+                },
+            )
+            .into(),
+        );
+    }
     // macOS runs its models on Metal or Apple's speech engine.
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if ui.platform.caps.os != super::platform::Os::Macos {
@@ -1409,68 +1443,4 @@ fn quiet_select_inner(
         .label(name)
         .a11y_value(current)
         .mr(-8.0)
-}
-
-/// A shortcut's keys, pressed to record a new one; while recording, the
-/// recorder's prompt in their place.
-pub(super) fn keys_button(ui: &Ui, p: Paint, target: ShortcutTarget) -> El {
-    let c = &p.k.c;
-    let face = s::face(ui, target);
-    let listening = matches!(
-        ui.capture,
-        Capture::Listening { target: active, .. } if active == target
-    );
-    let content = match face {
-        Face::Listening(_) => s::recorder_face(p, face, true).key("face"),
-        Face::Shortcut { saved } => {
-            let keys = match s::binding(&ui.settings, target) {
-                Some(binding) => {
-                    let caps = s::shortcut_caps(binding, false);
-                    key_tray(
-                        p,
-                        "keys",
-                        KeySize::Small,
-                        caps.iter()
-                            .enumerate()
-                            .map(|(index, cap)| keycap(p, index, cap, KeySize::Small, false)),
-                    )
-                }
-                None => row().key("off").h(24.0).px(8.0).center().child(
-                    text(tr("Off"))
-                        .key("label")
-                        .font(value_font(p))
-                        .color(p.faint()),
-                ),
-            };
-            row()
-                .key("face")
-                .gap(4.0)
-                .center_y()
-                .children(saved.then(|| {
-                    rune::icon(&rune_theme_opencode::icons::CHECK_SMALL, 16.0)
-                        .key("saved")
-                        .color(p.success())
-                }))
-                .child(keys)
-        }
-    };
-    let mut button = row()
-        .key(s::hotkey_key(target))
-        .role("button")
-        .label(s::face_label(face))
-        .center_y()
-        .padding(2.0)
-        .mr(-3.0)
-        .radius(p.k.radius.md)
-        // While listening, keys reach the recorder rather than pressing it again.
-        .focusable(!listening)
-        .focus_ring(2.0, 0.0, c.border_focus)
-        .on_press(move |ui: &mut Ui| s::begin_capture(ui, target))
-        .child(col().key("content").child(content));
-    if listening {
-        button = button.fill(c.bg_button_neutral);
-    } else {
-        button = button.hover(c.hover).press(c.pressed);
-    }
-    button
 }

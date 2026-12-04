@@ -34,7 +34,9 @@ pub(crate) fn mark_streams() {
 /// The stream properties: a stable `hex` application and node name (the
 /// ALSA plugin otherwise names it after the binary with spaces, which
 /// varies by packaging), so tools such as audio idle inhibitors can tell
-/// Hex's microphone stream apart and ignore it.
+/// Hex's microphone stream apart and ignore it. `media.role` is deliberately
+/// left unset so WirePlumber's communication policy never forces an A2DP
+/// headset into hands-free mode on its own.
 fn stream_properties(pid: u32) -> String {
     format!(
         "{{ state.restore-target = false, application.name = \"{STREAM_NAME}\", \
@@ -237,6 +239,7 @@ mod tests {
         assert!(properties.contains("node.name = \"hex\""));
         assert!(properties.contains("state.restore-target = false"));
         assert!(properties.contains("hex.process.id = 42"));
+        assert!(!properties.contains("media.role"));
     }
 
     #[test]

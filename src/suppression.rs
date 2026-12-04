@@ -918,6 +918,11 @@ fn list_takes_keys(capture_on: bool, open: bool, suspended: bool) -> bool {
 /// and Escape and Space while its picker shows.
 #[cfg(hex_capture)]
 fn screenshot_tap(event_type: u32, event: EventRef) -> crate::screenshots::Take {
+    if event_type == EVENT_FLAGS_CHANGED {
+        // SAFETY: CoreGraphics supplied a valid flags-changed event.
+        crate::screenshots::modifiers(unsafe { CGEventGetFlags(event) });
+        return crate::screenshots::Take::No;
+    }
     if !matches!(event_type, EVENT_KEY_DOWN | EVENT_KEY_UP) {
         return crate::screenshots::Take::No;
     }
@@ -1294,6 +1299,23 @@ fn model_switch_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<Hot
         .model_switch
         .filter(|binding| binding.matches_key_press(code, flags))
         .map(|_| HotkeyAction::ModelSwitch)
+}
+
+/// Labs › Meeting shortcut, matched like Paste Last: its press is Hex's and
+/// toggles meeting recording.
+fn meeting_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyAction> {
+    let InputEvent::Key {
+        code,
+        down: true,
+        flags,
+    } = input
+    else {
+        return None;
+    };
+    hotkeys
+        .meeting
+        .filter(|binding| binding.matches_key_press(code, flags))
+        .map(|_| HotkeyAction::Meeting)
 }
 
 #[cfg(test)]

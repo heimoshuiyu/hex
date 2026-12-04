@@ -14,22 +14,29 @@
 //! missing folder, a late answer, or a failed run pastes the words as heard
 //! and History says why.
 
+mod atoms;
 mod bpe;
 mod budget;
 mod clock;
+mod crf;
 mod decode;
+pub(crate) mod eval;
 mod itn;
+mod live;
 #[cfg(any(not(target_os = "macos"), test))]
 mod onnx;
+mod pipeline;
 mod post;
 mod punct;
 mod render;
 mod runtime;
+mod safety;
 mod seams;
+mod v3;
 
 use std::time::Instant;
 
-use super::guard::{CleanupGuard, Policy, ProtectedTerms};
+use super::guard::ProtectedTerms;
 use super::stage::Skip;
 use super::words::Words;
 use crate::app_settings::DictationStyle;
@@ -37,17 +44,14 @@ use crate::dictation::processor::ProcessingObservation;
 use crate::dictation::vocabulary::VocabularyEntry;
 use budget::Budget;
 use decode::Action;
+#[cfg(test)]
 use runtime::Scored;
 
 /// The step's name in History and the live log.
-const PROFILE: &str = "Clean up what I say v2";
+const PROFILE: &str = "Clean up what I say";
 
-#[cfg(all(target_os = "macos", not(test)))]
-static TAGGER: super::tagger::Tagger<runtime::CoreMlV2> =
-    super::tagger::Tagger::new(runtime::CoreMlV2);
-
-#[cfg(all(not(target_os = "macos"), not(test)))]
-static TAGGER: super::tagger::Tagger<onnx::OnnxV2> = super::tagger::Tagger::new(onnx::OnnxV2);
+#[cfg(not(test))]
+static TAGGER: super::tagger::Tagger<live::Runtime> = super::tagger::Tagger::new(live::Runtime);
 
 /// Loads the model in the background (compiling it the first time on macOS,
 /// or optimizing the ONNX graph on Windows and Linux), so the next dictation
@@ -61,6 +65,51 @@ pub(super) fn warm() {
 pub(super) fn release() {
     #[cfg(not(test))]
     TAGGER.release();
+}
+
+/// Whether `folder` holds a ready schema-selected model bundle for this OS.
+#[cfg(not(test))]
+pub(super) fn is_installed(folder: &std::path::Path) -> bool {
+    if !folder.join(runtime::TOKENIZER).is_file() {
+        return false;
+    }
+    let Ok(schema) = live::schema_at(folder) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        folder
+            .join(if schema == 3 {
+                "CleanupTaggerV3.mlpackage"
+            } else {
+                runtime::PACKAGE
+            })
+            .is_dir()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if schema == 3 {
+            folder.join("cleanup_tagger_v3.int8.onnx").is_file()
+        } else {
+            onnx::model_path(folder).is_ok()
+        }
+    }
+}
+
+/// Compiles `CleanupTaggerV2.mlpackage` inside `folder` ahead of the first run.
+#[cfg(all(target_os = "macos", not(test)))]
+pub(super) fn precompile_macos(folder: &std::path::Path) -> Result<(), Skip> {
+    let schema = live::schema_at(folder).map_err(Skip::Failed)?;
+    runtime::compiled_for(
+        folder,
+        if schema == 3 {
+            "CleanupTaggerV3.mlpackage"
+        } else {
+            runtime::PACKAGE
+        },
+        super::tagger::compile,
+    )
+    .map(|_| ())
 }
 
 #[cfg(not(test))]
@@ -80,13 +129,22 @@ pub(super) fn clean(
     // the time a load and its warm-up run take; a warm one, time for each
     // of its windows.
     let budget = Budget::for_text(text, TAGGER.loaded());
-    clean_with(
+    let asr = live::asr(crate::app_settings::transcription_selection().1.model);
+    clean_with_lines(
         text,
         style,
         &protected,
         &compounds,
         budget,
-        |lines, deadline| TAGGER.score(lines, deadline),
+        |lines, deadline| {
+            TAGGER.score(
+                lines
+                    .into_iter()
+                    .map(|text| live::Input { text, asr, style })
+                    .collect(),
+                deadline,
+            )
+        },
     )
 }
 
@@ -136,6 +194,7 @@ struct Removed {
 
 /// One cleanup with its model and time budget handed in. `score` answers
 /// each line's words by the deadline it is given.
+#[cfg(test)]
 fn clean_with(
     text: &str,
     style: Option<DictationStyle>,
@@ -143,6 +202,30 @@ fn clean_with(
     compounds: &post::CompoundVocabulary,
     budget: Budget,
     score: impl FnOnce(Vec<Vec<String>>, Instant) -> Result<Vec<Scored>, Skip>,
+) -> (String, Option<ProcessingObservation>) {
+    clean_with_lines(
+        text,
+        style,
+        protected,
+        compounds,
+        budget,
+        |lines, deadline| {
+            let words = lines
+                .iter()
+                .map(|line| Words::new(line).iter().map(str::to_owned).collect())
+                .collect();
+            score(words, deadline).map(|scores| scores.into_iter().map(live::Scored::V2).collect())
+        },
+    )
+}
+
+fn clean_with_lines(
+    text: &str,
+    style: Option<DictationStyle>,
+    protected: &ProtectedTerms,
+    compounds: &post::CompoundVocabulary,
+    budget: Budget,
+    score: impl FnOnce(Vec<String>, Instant) -> Result<Vec<live::Scored>, Skip>,
 ) -> (String, Option<ProcessingObservation>) {
     let started = Instant::now();
     let deadline = started + budget.duration();
@@ -197,18 +280,18 @@ fn tagged(
     protected: &ProtectedTerms,
     compounds: &post::CompoundVocabulary,
     deadline: Instant,
-    score: impl FnOnce(Vec<Vec<String>>, Instant) -> Result<Vec<Scored>, Skip>,
+    score: impl FnOnce(Vec<String>, Instant) -> Result<Vec<live::Scored>, Skip>,
 ) -> Result<(String, usize, usize, Removed), Skip> {
     let lines: Vec<(&str, Words)> = text
         .split('\n')
         .map(|line| (line, Words::new(line)))
         .collect();
-    let asked: Vec<Vec<String>> = lines
+    let asked: Vec<String> = lines
         .iter()
         .filter(|(_, words)| !words.is_empty())
-        .map(|(_, words)| words.iter().map(str::to_owned).collect())
+        .map(|(line, _)| (*line).to_owned())
         .collect();
-    let heard = asked.iter().map(Vec::len).sum();
+    let heard = lines.iter().map(|(_, words)| words.len()).sum();
     if asked.is_empty() {
         return Ok((text.to_owned(), 0, 0, Removed::default()));
     }
@@ -219,10 +302,6 @@ fn tagged(
             "the cleanup model answered fewer lines than it was given".into(),
         ));
     }
-    let guard = CleanupGuard {
-        policy: Policy::DESKTOP,
-        protected,
-    };
     let mut scores = scores.into_iter();
     let mut removed = Removed::default();
     let mut changed = 0;
@@ -232,18 +311,23 @@ fn tagged(
             cleaned.push((*line).to_owned());
             continue;
         }
-        let Some(scored) = scores
-            .next()
-            .filter(|scored| scored.words.len() == words.len())
-        else {
+        let Some(scored) = scores.next() else {
             return Err(Skip::Failed(
                 "the cleanup model answered fewer words than it was given".into(),
             ));
         };
-        let mut tags = decode::tags(&scored.words, &scored.decode);
-        removed.protected += decode::protect(words, &mut tags, &guard);
-        let heard: Vec<&str> = words.iter().collect();
-        for action in render::actions_v22(&heard, &tags, &scored.decode) {
+        let mode = if cfg!(debug_assertions)
+            && std::env::var("HEX_CLEANUP_GUARD_MODE").as_deref() == Ok("pure")
+        {
+            safety::GuardMode::Pure
+        } else {
+            safety::GuardMode::Shipped
+        };
+        let (rendered, actions, restored) = scored
+            .render(line, mode, style, protected, compounds)
+            .map_err(Skip::Failed)?;
+        removed.protected += restored;
+        for action in actions {
             match action {
                 Action::Keep => {}
                 Action::DeleteFiller => removed.fillers += 1,
@@ -252,29 +336,11 @@ fn tagged(
                 Action::DeleteCorrection => removed.corrections += 1,
             }
         }
-        let rendered = compounds.join(&render::render_v22_styled(
-            &heard,
-            &tags,
-            &scored.decode,
-            style,
-        ));
-        if rendered.is_empty() || rendered == heard.join(" ") {
-            cleaned.push((*line).to_owned());
-            continue;
-        }
-        changed += 1;
-        let leading = line.len() - line.trim_start().len();
-        let trailing = line.trim_end().len();
-        cleaned.push(format!(
-            "{}{rendered}{}",
-            &line[..leading],
-            &line[trailing..]
-        ));
+        changed += usize::from(rendered != *line);
+        cleaned.push(rendered);
     }
     let joined = cleaned.join("\n");
-    let normalized = post::normalize_mixed_dot_emails(&joined);
-    let aligned = post::align_email_handles(&normalized);
-    let developer = post::normalize_developer_tokens(&aligned);
+    let developer = pipeline::finish(&joined);
     if developer != joined {
         changed = changed.max(1);
     }
@@ -355,10 +421,10 @@ mod tests {
         );
         assert_eq!(
             text,
-            "Hi Sam,\n\nThe build is green.\n  We can, ship today.  \nThanks"
+            "Hi Sam,\n\nThe build is green.\n  We can ship today.  \nThanks"
         );
         let observation = observation.unwrap();
-        assert_eq!(observation.profile, "Clean up what I say v2");
+        assert_eq!(observation.profile, "Clean up what I say");
         assert_eq!((observation.model, observation.fallback), (None, None));
         // A clean dictation comes back exactly, spacing included.
         let said = "  Ship it on  Thursday.\n\nThanks!  ";

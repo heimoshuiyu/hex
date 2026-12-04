@@ -879,6 +879,9 @@ pub(crate) fn run(
                 {
                     crate::transcription::other_model::request();
                 }
+                HotkeyEvent::Meeting => {
+                    crate::meeting::toggle_from_shortcut();
+                }
                 HotkeyEvent::Cancel if capture.is_recording() => {
                     recording_remote = None;
                     capture.cancel();
@@ -1132,6 +1135,9 @@ pub(crate) fn run(
                             commands.finish_hands_free(phrase);
                         }
                     }
+                }
+                if !service.is_active() && capture.take_limit_reached() {
+                    commands.finish_at_limit();
                 }
             }
             RecoveringAudioInputEvent::Timeout => {}
