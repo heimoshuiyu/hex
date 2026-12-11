@@ -13,6 +13,7 @@ mod model_lease;
 pub(crate) mod pause_casing;
 mod pause_chunks;
 mod pause_seams;
+mod shutdown;
 mod slot;
 mod streaming;
 mod yielding;
@@ -295,6 +296,8 @@ pub enum Source {
     /// with the final tail chunk at release.
     Chunked,
     Offline,
+    /// A whole clip transcribed by OpenCode Console, never a local stream.
+    Remote,
     /// The stream could not be used; the reason is logged with the result.
     Fallback(String),
 }
@@ -305,6 +308,7 @@ impl Source {
             Self::Stream => "stream",
             Self::Chunked => "chunked",
             Self::Offline => "offline",
+            Self::Remote => "remote",
             Self::Fallback(_) => "fallback",
         }
     }
@@ -1066,26 +1070,6 @@ fn padded_whole_clip(
     clip
 }
 
-impl Drop for TranscriptionEngine {
-    fn drop(&mut self) {
-        self.running.stop();
-        // A live stream's sender may outlive the engine; stop explicitly.
-        let _ = self.commands.send(Command::Shutdown);
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        let deadline = Instant::now() + self.deadlines.shutdown;
-        while !thread.is_finished() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        if thread.is_finished() {
-            let _ = thread.join();
-        } else {
-            tracing::error!("transcription engine did not stop in time; leaving it running");
-        }
-    }
-}
-
 struct Worker {
     /// Explicit lifecycle of the owned model: empty, loaded, parked, or
     /// reload-failed.
@@ -1567,6 +1551,7 @@ mod tests {
         assert_eq!(Source::Stream.label(), "stream");
         assert_eq!(Source::Chunked.label(), "chunked");
         assert_eq!(Source::Offline.label(), "offline");
+        assert_eq!(Source::Remote.label(), "remote");
         assert_eq!(Source::Fallback("x".into()).label(), "fallback");
     }
 

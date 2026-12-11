@@ -16,7 +16,7 @@ use crate::feedback;
 use crate::transcription::engine::TranscriptionEngine;
 
 use super::typing::CaptureTyping;
-use super::{Job, OutputJob, fail};
+use super::{Job, JobTranscript, OutputJob, fail};
 
 /// The job fields besides its audio.
 struct ClipJob {
@@ -27,6 +27,7 @@ struct ClipJob {
     context: crate::linux::context::PendingContext,
     stop_phrase: Option<String>,
     salvaged: bool,
+    remote: Option<crate::transcription::remote::RemoteCapture>,
 }
 
 enum Queued {
@@ -51,6 +52,7 @@ pub(super) fn submit_capture(
     typing: &mut Option<CaptureTyping>,
     context: crate::linux::context::PendingContext,
     stop_phrase: Option<String>,
+    remote: Option<crate::transcription::remote::RemoteCapture>,
 ) -> Result<bool> {
     // A discarded capture drops this guard without starting or ending a
     // session; a transcribed one moves it into the job.
@@ -74,6 +76,7 @@ pub(super) fn submit_capture(
             return Ok(silent);
         }
         Finish::Transcribe(clip) => {
+            let remote_requested = remote.is_some();
             let job = ClipJob {
                 print,
                 flavour,
@@ -82,11 +85,19 @@ pub(super) fn submit_capture(
                 context,
                 stop_phrase,
                 salvaged: false,
+                remote,
             };
             match queue_clip(clip, job, engine, jobs, pending)? {
                 Queued::Job => events.dictation(DictationPhase::Transcribing, "")?,
                 // The dropped job's session guard cancels its preedit.
-                Queued::Full => fail(events, "dictation queue is full")?,
+                Queued::Full => fail(
+                    events,
+                    if remote_requested {
+                        crate::transcription::remote::failure("dictation queue is full")
+                    } else {
+                        "dictation queue is full".into()
+                    },
+                )?,
             }
         }
     }
@@ -133,6 +144,7 @@ pub(super) fn salvage_capture(
         context: crate::linux::context::begin_capture(!flavour.raw() && reads_page),
         stop_phrase: None,
         salvaged: true,
+        remote: None,
     };
     match queue_clip(clip, job, engine, jobs, pending)? {
         Queued::Job => {
@@ -168,8 +180,15 @@ fn queue_clip(
         ));
     }
     let recording = crate::history::Recording::keep(&samples);
+    // Local finishes on submission, as before. Console's request is built
+    // and queued by the output worker; this thread only pinned what the
+    // capture started with.
+    let transcript = match job.remote {
+        Some(capture) => JobTranscript::Remote { capture, samples },
+        None => JobTranscript::Local(engine.finish(stream, pause_chunks, samples)?),
+    };
     let job = OutputJob::Dictation(Box::new(Job {
-        transcript: engine.finish(stream, pause_chunks, samples)?,
+        transcript,
         context: job.context,
         audio_ms,
         language,

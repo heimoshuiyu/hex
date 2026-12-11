@@ -790,7 +790,7 @@ impl LinuxDesktopHost {
             self.status = ListenerStatus::CouldNotEnable;
             return;
         }
-        if !crate::desktop::onboarding::model_ready(&self.settings.transcription) {
+        if !self.transcription_ready() {
             if !self.check_selected_model() {
                 self.status = ListenerStatus::ModelRequired;
             }
@@ -1251,6 +1251,7 @@ impl LinuxDesktopHost {
     ) -> Result<()> {
         self.manual_choice();
         let selection = crate::transcription::models::TranscriptionSelection { model, language };
+        self.choose_local_source()?;
         self.prepare_transcription(selection, false, false)
     }
 
