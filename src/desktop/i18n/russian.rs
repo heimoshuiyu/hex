@@ -1500,4 +1500,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Suggested", "Предложенные"),
     ("Recent", "Недавние"),
     ("Search sessions…", "Искать сессии…"),
+    ("Retry uses the saved audio only. The clipboard and screenshot weren't saved.", "Повтор использует только сохранённый звук. Текст буфера обмена и снимок экрана не сохранены."),
+    ("Could not retry: {}", "Не удалось повторить: {}"),
 ];

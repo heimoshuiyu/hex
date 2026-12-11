@@ -521,6 +521,7 @@ impl WindowsHotkeyMonitor {
         double_tap_only: bool,
         shortcut_mode: ShortcutMode,
         share_trigger: bool,
+        latest: crate::dictation::cancel::LatestJob,
     ) -> Result<Self> {
         binding.validate()?;
         let cancel_vk = cancel
@@ -583,6 +584,7 @@ impl WindowsHotkeyMonitor {
             capture: {
                 let mut capture = CaptureState::new(shortcut_mode == ShortcutMode::Toggle);
                 capture.set_cancel_any_mode(cancel_any_mode);
+                capture.set_latest(latest);
                 capture
             },
             dirty: false,
@@ -1039,13 +1041,17 @@ fn process_button(
             if cancel_event {
                 if is_down && !state.cancel_down {
                     state.cancel_down = true;
-                    // A long capture's first press asks and keeps recording.
-                    let cancels = state
-                        .cancel_confirm
-                        .press_with_notice(std::time::Instant::now());
-                    if let Some(action) = cancels.then(|| state.capture.cancel()).flatten() {
-                        watchdog::note_cancelled();
-                        send_event(state, action, time);
+                    if state.capture.is_idle() {
+                        state.capture.cancel_pending();
+                    } else {
+                        // A long capture's first press asks and keeps recording.
+                        let cancels = state
+                            .cancel_confirm
+                            .press_with_notice(std::time::Instant::now());
+                        if let Some(action) = cancels.then(|| state.capture.cancel()).flatten() {
+                            watchdog::note_cancelled();
+                            send_event(state, action, time);
+                        }
                     }
                 } else if is_up {
                     state.cancel_down = false;
@@ -1234,7 +1240,7 @@ fn holds_menu(binding: Option<&WindowsHotkey>) -> bool {
     binding.is_some_and(WindowsHotkey::holds_menu_modifier)
 }
 
-fn send_event(state: &mut CallbackState, action: HotkeyAction, timestamp_ms: u32) {
+fn send_event(state: &mut CallbackState, action: HotkeyAction, timestamp_ms: u32) -> bool {
     match action {
         HotkeyAction::Start => state.cancel_confirm.started(std::time::Instant::now()),
         HotkeyAction::Finish | HotkeyAction::Cancel => state.cancel_confirm.ended(),
@@ -1244,19 +1250,27 @@ fn send_event(state: &mut CallbackState, action: HotkeyAction, timestamp_ms: u32
         | HotkeyAction::Capture
         | HotkeyAction::CaptureUp => {}
     }
-    match state.events.try_send(HotkeyEvent {
+    let sent = match state.events.try_send(HotkeyEvent {
         action,
         flavour: state.capture.flavour(),
         timestamp_ms,
     }) {
-        Ok(()) => crate::windows::dictation::wake(),
+        Ok(()) => {
+            crate::windows::dictation::wake();
+            true
+        }
         Err(TrySendError::Full(_)) => {
             let _ = state
                 .errors
                 .send("Windows hotkey event queue overflowed".into());
+            false
         }
-        Err(TrySendError::Disconnected(_)) => {}
+        Err(TrySendError::Disconnected(_)) => false,
+    };
+    if !sent && action == HotkeyAction::Finish {
+        state.capture.rollback_finish();
     }
+    sent
 }
 
 mod chord;

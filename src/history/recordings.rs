@@ -2,11 +2,13 @@
 //! mono audio as an owner-only 16-bit WAV in `history-audio/<id>.wav`
 //! beside the store, so History can transcribe it again with another model.
 //!
-//! Audio exists only while the toggle is on as a capture is handed to the
-//! engine ([`Recording::keep`]). The store owns every file: an entry that
-//! leaves History (retention, the entry and text caps, Delete, Clear all)
-//! loses its file at the next save, and the recordings have their own byte
-//! cap, past which the oldest entries keep their text but lose their audio.
+//! Successful dictations keep audio only while the toggle is on as a capture
+//! is handed to the engine ([`Recording::keep`]); a failed or cancelled one
+//! keeps its audio for manual Retry whatever the toggle says. The store owns
+//! every file: an entry that leaves History (retention, the entry and text
+//! caps, Delete, Clear all) loses its file at the next save, and the
+//! recordings have their own byte cap, past which the oldest entries keep
+//! their text but lose their audio.
 
 use std::fs;
 use std::io::{self, BufReader, BufWriter};
@@ -15,8 +17,11 @@ use std::time::Duration;
 
 use hound::{SampleFormat, WavSpec, WavWriter};
 
-use super::HistoryEntry;
+use super::{HistoryEntry, HistoryRetry};
+use crate::console::{self, RemoteModel};
 use crate::transcription::models::TranscriptionSelection;
+use crate::transcription::remote::RemoteRequest;
+use crate::transcription::remote_worker::RemoteWorker;
 use crate::transcription::service::{
     AudioClip, AudioError, TranscriptionService, TranscriptionServiceError,
 };
@@ -30,36 +35,68 @@ const RETRANSCRIBE_DEADLINE: Duration = Duration::from_secs(10 * 60);
 
 /// One dictation's 16 kHz mono audio, kept for History.
 #[derive(Clone, Debug)]
-pub struct Recording(Vec<f32>);
+pub struct Recording {
+    samples: Vec<f32>,
+    /// Whether a successful result keeps it (Labs › Keep recordings). A
+    /// recovery-purpose recording is written only by a failure or cancel.
+    keep: bool,
+}
 
 impl Recording {
     pub(super) fn memory_bytes(&self) -> usize {
-        self.0.capacity() * std::mem::size_of::<f32>()
+        self.samples.capacity() * std::mem::size_of::<f32>()
     }
 
     pub(super) fn wav_bytes(&self) -> u64 {
-        44 + self.0.len() as u64 * 2
+        44 + self.samples.len() as u64 * 2
+    }
+
+    /// Whether a successful record keeps this audio (Labs › Keep recordings).
+    pub fn is_keep(&self) -> bool {
+        self.keep
+    }
+
+    /// The audio's length at 16 kHz.
+    pub fn audio_ms(&self) -> u64 {
+        self.samples.len() as u64 * 1_000 / u64::from(SAMPLE_RATE)
     }
 
     /// A copy of `samples` while Labs › Keep recordings is on; nothing
-    /// otherwise, so dictation audio is never kept by default. macOS submits
-    /// its clip through [`Self::keep_owned`], which takes a copy it already
-    /// needed.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    /// otherwise, so dictation audio is never kept by default. The platform
+    /// submit paths choose keep or recovery through [`Self::for_capture`].
     pub fn keep(samples: &[f32]) -> Option<Self> {
-        (crate::labs::keep_recordings() && !samples.is_empty()).then(|| Self(samples.to_vec()))
+        (crate::labs::keep_recordings() && !samples.is_empty()).then(|| Self {
+            samples: samples.to_vec(),
+            keep: true,
+        })
     }
 
-    /// [`Self::keep`] for a clip the caller already copied, taking ownership
-    /// instead of copying it again.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn keep_owned(samples: Vec<f32>) -> Option<Self> {
-        (crate::labs::keep_recordings() && !samples.is_empty()).then_some(Self(samples))
+    /// The clip's audio for a failure or cancellation, whatever Labs › Keep
+    /// recordings says. A successful record never writes it.
+    pub fn recovery_owned(samples: Vec<f32>) -> Option<Self> {
+        (!samples.is_empty()).then_some(Self {
+            samples,
+            keep: false,
+        })
+    }
+
+    /// The audio one accepted capture carries while its job runs: Keep
+    /// recordings' copy when the lab is on, otherwise the recovery copy a
+    /// later failure or cancellation needs.
+    pub fn for_capture(samples: &[f32]) -> Option<Self> {
+        if crate::labs::keep_recordings() {
+            Self::keep(samples)
+        } else {
+            Self::recovery_owned(samples.to_vec())
+        }
     }
 
     #[cfg(test)]
     pub fn from_samples(samples: Vec<f32>) -> Self {
-        Self(samples)
+        Self {
+            samples,
+            keep: true,
+        }
     }
 }
 
@@ -143,7 +180,7 @@ pub(super) fn write(directory: &Path, id: u64, recording: &Recording) -> io::Res
     let written = (|| {
         let file = fs::File::create(&temporary)?;
         super::restrict_to_owner(&file)?;
-        write_pcm16_wav(BufWriter::new(&file), &recording.0)?;
+        write_pcm16_wav(BufWriter::new(&file), &recording.samples)?;
         file.sync_all()?;
         drop(file);
         crate::durable::rename_atomic(&temporary, &target)?;
@@ -214,6 +251,52 @@ pub fn retranscribe(path: &Path, selection: TranscriptionSelection) -> Result<St
     drop(handle);
     service.shutdown();
     result.map(|transcript| transcript.text.trim().to_string())
+}
+
+/// Retries entry audio on Console with the provider, model, and variant
+/// pinned at capture time. Audio only: the original clipboard text and
+/// screenshot were never stored, so none is replayed. Blocks; call it off
+/// the UI thread.
+pub fn retry_remote(path: &Path, retry: &HistoryRetry) -> Result<String, String> {
+    let provider = retry
+        .provider
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Choose a Console model before dictating.".to_string())?;
+    let model = retry
+        .model
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Choose a Console model before dictating.".to_string())?;
+    let file = fs::File::open(path).map_err(|_| "The recording is gone.".to_string())?;
+    let clip = AudioClip::decode_wav(BufReader::new(file)).map_err(|error| match error {
+        AudioError::Invalid | AudioError::Unsupported => "The recording could not be read.",
+        AudioError::ResourceExhausted => "The recording is too long.",
+    })?;
+    let request = RemoteRequest {
+        model: RemoteModel {
+            provider_key: provider.to_owned(),
+            model_id: model.to_owned(),
+            name: model.to_owned(),
+            image_input: false,
+            variants: Vec::new(),
+        },
+        variant: retry.variant.clone().filter(|variant| {
+            let variant = variant.trim();
+            !variant.is_empty() && !variant.eq_ignore_ascii_case("default")
+        }),
+        samples: clip.samples,
+        clipboard: None,
+        image: None,
+    };
+    let console = console::shared()?;
+    let mut worker = RemoteWorker::start(console)?;
+    let result = worker
+        .submit(request)?
+        .wait()
+        .map(|transcribed| transcribed.text.trim().to_string());
+    worker.shutdown();
+    result
 }
 
 fn describe(error: TranscriptionServiceError) -> String {
