@@ -57,6 +57,7 @@ mod only_my_languages;
 mod paste_dictation_audio;
 mod paste_inspector;
 mod portuguese;
+mod remote_transcription;
 mod rise_and_fall;
 mod routing;
 mod russian;
@@ -391,6 +392,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(cleanup_language::TRANSLATIONS)
         .chain(settings::TRANSLATIONS)
         .chain(sound_server::TRANSLATIONS)
+        .chain(remote_transcription::TRANSLATIONS)
 }
 
 #[cfg(test)]
@@ -707,6 +709,8 @@ mod tests {
         include_str!("../rune_ui/labs.rs"),
         include_str!("../rune_ui/labs/group.rs"),
         include_str!("../rune_ui/labs/clipboard_phrase.rs"),
+        include_str!("../rune_ui/picker/console.rs"),
+        include_str!("../rune_ui/picker/console/selection.rs"),
         include_str!("../rune_ui/labs/hud_height.rs"),
         include_str!("../rune_ui/labs/screenshots.rs"),
         include_str!("../rune_ui/labs/signature.rs"),

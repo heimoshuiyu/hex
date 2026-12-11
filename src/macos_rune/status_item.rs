@@ -19,6 +19,7 @@ use crate::desktop::tray_menu::ModelMenuEntry;
 use crate::transcription::models::{MODELS, TranscriptionModelId};
 use crate::transcription::preparation::PreparationStatus;
 
+mod console;
 mod dictate;
 mod vocabulary_menu;
 
@@ -40,6 +41,8 @@ pub enum StatusItemAction {
     /// Labs › Dictate from menu bar: start a dictation, or stop the one recording.
     ToggleDictation,
     SelectModel(TranscriptionModelId),
+    /// The Speech Model menu's OpenCode Console row.
+    SelectConsoleModel,
     CancelModelPreparation,
     PasteLast,
     /// Labs › Copy dictation audio: the newest kept recording as a file on
@@ -116,6 +119,11 @@ objc2::define_class!(
             if let Some(model) = model_from_tag(sender.tag()) {
                 let _ = self.ivars().actions.try_send(StatusItemAction::SelectModel(model));
             }
+        }
+
+        #[unsafe(method(selectConsoleModel:))]
+        fn select_console_model(&self, _sender: &AnyObject) {
+            let _ = self.ivars().actions.try_send(StatusItemAction::SelectConsoleModel);
         }
 
         #[unsafe(method(cancelModelPreparation:))]
@@ -638,6 +646,7 @@ struct StatusItemController {
     _menu: Retained<NSMenu>,
     target: Retained<StatusItemTarget>,
     model_items: Vec<(TranscriptionModelId, Retained<NSMenuItem>)>,
+    model_console: Retained<NSMenuItem>,
     model_empty: Retained<NSMenuItem>,
     model_preparing: Retained<NSMenuItem>,
     model_cancel: Retained<NSMenuItem>,
@@ -676,6 +685,8 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     models.setAutoenablesItems(false);
     let vocabulary = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Vocabulary"));
     vocabulary.setAutoenablesItems(false);
+    // General's Console card has no TranscriptionModelId: one row above them.
+    let model_console = console::install(&models, &target, mtm);
     let model_items = MODELS
         .iter()
         .enumerate()
@@ -831,6 +842,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
             _menu: menu,
             target,
             model_items,
+            model_console,
             model_empty,
             model_preparing,
             model_cancel,
@@ -932,6 +944,8 @@ pub fn update_transcription(entries: &[ModelMenuEntry], status: &PreparationStat
         controller.model_error.setHidden(status.error.is_none());
     });
 }
+
+pub(super) use console::update_console;
 
 #[derive(Debug, Default, Eq, PartialEq)]
 struct MeetingMenu {

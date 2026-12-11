@@ -57,6 +57,7 @@ use crate::rune_hud::DictationIndicatorUi;
 use crate::rune_ui::{Destination, Ui};
 
 mod activation;
+mod clipboard;
 mod control;
 mod launch;
 mod main_menu;
@@ -159,6 +160,7 @@ impl RuntimeHandle {
             &request,
             Request::ChooseModel { .. }
                 | Request::SelectInstalledModel(_)
+                | Request::SelectConsoleModel
                 | Request::UseInstalledSelection(_)
                 | Request::CancelModel
                 | Request::ReloadSettings
@@ -349,8 +351,9 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         .flatten();
     // A file that only awaits its pinned check is here, and macOS runs it as
     // it is: setup is not what an upgrade needs to reopen, but a missing
-    // permission still is.
-    let setup_ready = crate::desktop::onboarding::launch_ready(&settings.transcription);
+    // permission still is. Console runs no local model, so its setup is ready
+    // without one; the microphone and Accessibility still gate it.
+    let setup_ready = runtime::launch_ready(&settings);
     crate::desktop::onboarding::recheck_after_identity_change(&mut settings, setup_ready);
     let onboarding_completed = crate::desktop::onboarding::completion_recorded();
     let history = match crate::history::History::open_default(settings.history_retention) {
@@ -869,6 +872,15 @@ fn window_visible() -> bool {
     WINDOW.get().is_some_and(rune::AppHandle::is_visible)
 }
 
+/// Whether a Console session is saved locally. Reads the session store only:
+/// no token refresh and no network request.
+pub(crate) fn console_signed_in() -> bool {
+    crate::console::shared()
+        .ok()
+        .and_then(|console| console.session_info())
+        .is_some()
+}
+
 /// Opens the window at `destination`, in front of the app that was active.
 fn show(window: &rune::AppHandle<Ui>, destination: Destination) {
     window.update(move |ui, tx| crate::rune_ui::show(ui, destination, tx));
@@ -912,28 +924,6 @@ pub(crate) fn open_paste_history() {
 pub(crate) fn open_routing_rules() {
     with_window(|window| show(window, Destination::RoutingRules));
 }
-
-fn spawn_clipboard_copy(
-    what: &'static str,
-    render: impl FnOnce() -> Result<String> + Send + 'static,
-) {
-    let spawned = thread::Builder::new()
-        .name("hex-meeting-copy".into())
-        .spawn(move || {
-            let copied = objc2::rc::autoreleasepool(|_| {
-                let markdown = render()?;
-                arboard::Clipboard::new()?.set_text(markdown)?;
-                Ok::<(), color_eyre::Report>(())
-            });
-            if let Err(error) = copied {
-                tracing::warn!(%error, "could not copy {what}");
-            }
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not spawn worker to copy {what}");
-    }
-}
-
 fn bring_forward(window: &rune::AppHandle<Ui>) {
     // An open window always shows the Dock icon: hiding it
     // would deactivate Hex and drop the window behind other apps.
@@ -948,6 +938,8 @@ fn bring_forward(window: &rune::AppHandle<Ui>) {
         let _ = runtime.send(Request::ReloadSettings);
     }
 }
+
+use clipboard::spawn_clipboard_copy;
 
 impl Pump {
     fn pace(&self, indicator: &DictationIndicatorUi) -> PumpPace {
@@ -1039,6 +1031,7 @@ impl Pump {
                     &published.preparation,
                 );
             }
+            crate::macos_rune::status_item::update_console(&published.settings);
             crate::macos_rune::status_item::update_paste_last(&published.settings);
             crate::macos_rune::status_item::update_software(&published.update_status);
             crate::macos_rune::status_item::update_pause();
@@ -1118,6 +1111,24 @@ impl Pump {
             }
             StatusItemAction::SelectModel(model) => {
                 let _ = self.runtime.send(Request::SelectInstalledModel(model));
+            }
+            // Signing in and picking a Console model happen on General's
+            // Console card; switching to an empty one would only fail the
+            // next dictation.
+            StatusItemAction::SelectConsoleModel => {
+                let ready = self.runtime.published().is_some_and(|published| {
+                    crate::desktop::tray_menu::console_menu_ready(
+                        &published.settings,
+                        console_signed_in(),
+                    )
+                });
+                if ready {
+                    if let Err(error) = self.runtime.send(Request::SelectConsoleModel) {
+                        tracing::warn!(%error, "could not select OpenCode Console");
+                    }
+                } else {
+                    show(&self.window, Destination::Models);
+                }
             }
             StatusItemAction::CancelModelPreparation => {
                 let _ = self.runtime.send(Request::CancelModel);

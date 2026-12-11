@@ -20,8 +20,10 @@ use crate::suppression::PendingInputEvents;
 use crate::transcription::engine::TranscriptionEngine;
 
 mod bluetooth_policy;
+mod events;
 mod first_audio;
 use bluetooth_policy::BluetoothPolicy;
+pub use events::{DictationAudioEvent, LostCapture};
 use first_audio::FirstAudio;
 
 static POLICY_LISTENERS: Mutex<Vec<Sender<Command>>> = Mutex::new(Vec::new());
@@ -63,54 +65,6 @@ impl Drop for RecognitionAudio {
 
 #[cfg(hex_capture)]
 use crate::capture_host::{CaptureAudio, CaptureSink, CaptureSinkClosed};
-
-pub enum DictationAudioEvent {
-    OpenFailed {
-        capture_generation: u64,
-        error: String,
-    },
-    ReadyIntentional {
-        capture_generation: u64,
-    },
-    Interrupted {
-        was_recording: bool,
-        capture_generation: u64,
-        /// A capture's audio delivered before the loss.
-        kept: Option<DictationClip>,
-        /// The kept clip is a recording shortcut's: transcribe and copy it
-        /// instead of dropping it. A programmatic clip belongs to its owner's
-        /// `/finish`. Still true with `kept` empty once the shortcut's finish
-        /// took the clip ([`DictationAudio::take_kept_hotkey`]).
-        keep_hotkey: bool,
-    },
-    Reopened,
-    CaptureDiscontinuity {
-        was_recording: bool,
-        capture_generation: u64,
-        gap_ms: u64,
-        /// A programmatic capture's audio delivered before the gap.
-        kept: Option<DictationClip>,
-    },
-    /// Labs › Stop phrase: the capture's live text ended with the phrase
-    /// (committed, or read twice in a row), so its listener finishes it as the
-    /// shortcut's press would. The words are the ones that matched, and the
-    /// generation keeps a request from outliving its capture.
-    StopPhrase {
-        capture_generation: u64,
-        phrase: String,
-    },
-    MaxDuration {
-        capture_generation: u64,
-    },
-}
-
-/// A capture the microphone ended before its finish reached the owner.
-pub enum LostCapture {
-    /// The audio delivered before the loss.
-    Kept(DictationClip),
-    /// No usable audio.
-    Empty,
-}
 
 pub struct DictationAudio {
     commands: Sender<Command>,
@@ -179,6 +133,8 @@ enum Command {
         reply: SyncSender<Option<bool>>,
     },
     SetReleaseWhileIdle(bool),
+    /// The next hotkey capture uses Console, so it must not open a local stream.
+    SetHotkeyRemote(bool),
     /// The person demonstrably cannot dictate (the display asleep, the
     /// session locked, or the Mac asleep): a warm microphone released for
     /// that reason closes at once instead of waiting out Labs › Keep mic
@@ -230,6 +186,7 @@ struct Owner {
     pending_input: PendingInputEvents,
     last_captured_through: Option<CaptureInstant>,
     engine: Option<Arc<TranscriptionEngine>>,
+    hotkey_remote: bool,
     /// When the stream last opened or reopened, while it is open.
     stream_opened_at: Option<Instant>,
     /// The capture pressed while the microphone was released, before its
@@ -402,6 +359,10 @@ impl DictationAudio {
 
     pub fn reconcile_policy(&self) {
         let _ = self.commands.send(Command::ReconcilePolicy);
+    }
+
+    pub fn set_hotkey_remote(&self, remote: bool) {
+        let _ = self.commands.send(Command::SetHotkeyRemote(remote));
     }
 
     pub fn recognition_generation(&self) -> u64 {
@@ -708,6 +669,7 @@ impl Owner {
             pending_input,
             last_captured_through: None,
             engine,
+            hotkey_remote: false,
             stream_opened_at,
             first_audio: FirstAudio::default(),
             discontinuity_at: None,
@@ -761,6 +723,7 @@ impl Owner {
 
     fn handle(&mut self, command: Command) -> bool {
         match command {
+            Command::SetHotkeyRemote(remote) => self.hotkey_remote = remote,
             Command::Start { at, kind, reply } => {
                 // Labs › Stop phrase: a new capture listens for the phrase
                 // from its own words.
@@ -1176,6 +1139,7 @@ impl Owner {
                     }
                 ) && self.capture.is_intentional()
                     && !crate::dictation::screen_vocabulary::awaiting_read()
+                    && !self.hotkey_remote
                     && let Some(engine) = &self.engine
                 {
                     self.capture.begin_stream(engine);

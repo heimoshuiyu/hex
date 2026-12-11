@@ -19,6 +19,7 @@ mod history;
 pub(crate) mod narration;
 mod permission;
 mod picker;
+pub(crate) mod quiet;
 mod recording;
 pub(crate) mod save;
 mod shift;
