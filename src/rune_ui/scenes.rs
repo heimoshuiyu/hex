@@ -1129,6 +1129,27 @@ pub(super) const SCENES: &[Scene] = &[
     ("mac-screenshots", labs::screenshots::scene),
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-capture-annotate", labs::screenshots::annotate_scene),
+    ("mac-picker-console", |ui| {
+        *ui = mac_fixture();
+        picker::fixture(ui, None);
+        picker::console::fixture(ui);
+    }),
+    ("mac-picker-console-device", |ui| {
+        *ui = mac_fixture();
+        picker::fixture(ui, None);
+        picker::console::fixture_device(ui);
+    }),
+    ("mac-general-console", |ui| {
+        *ui = mac_fixture();
+        picker::console::fixture(ui);
+    }),
+    ("linux-picker-console", |ui| {
+        *ui = portal_fixture();
+        picker::fixture(ui, None);
+        picker::console::fixture(ui);
+    }),
+    // Labs › Screenshots' card while on (macOS only: elsewhere the lab has
+    // no row).
     ("mac-labs-screenshots", |ui| {
         labs_with_some_on(ui);
         ui.settings.labs.screenshots = true;
