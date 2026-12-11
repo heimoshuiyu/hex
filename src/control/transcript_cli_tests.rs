@@ -118,6 +118,7 @@ fn history_stats_parse_sum_retained_entries_and_need_the_labs_toggle() {
     const DAY: u64 = 86_400_000;
     let entry = |id: u64, age_days: u64, raw: &str, final_text: &str| HistoryEntry {
         cancelled: false,
+        recovery: None,
         id,
         timestamp_ms: NOW - age_days * DAY,
         kind: HistoryKind::Dictation,
@@ -221,6 +222,31 @@ fn history_stats_json_includes_the_yearly_rollup_with_dictation_stats() {
         crate::history::stats::local_day(timestamp)
     );
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn history_hides_unfilled_recovery_entries_even_with_kept_words() {
+    use crate::history::{HistoryRecovery, HistoryRetry};
+    let mut entries = entries();
+    let mut recovery = entries[2].clone();
+    recovery.id = 9;
+    recovery.final_text = "kept words".into();
+    recovery.raw_text = "kept words".into();
+    recovery.recovery = Some(HistoryRecovery {
+        error: None,
+        retry: Some(HistoryRetry::local()),
+    });
+    entries.push(recovery);
+    let output = history_output(
+        &entries,
+        &args(&["--json"]),
+        HistoryRetention::Week,
+        NOW,
+        &[],
+        None,
+    )
+    .unwrap();
+    assert!(output.entries.iter().all(|entry| entry.id != 9));
 }
 
 #[test]

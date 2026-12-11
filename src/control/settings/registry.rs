@@ -180,9 +180,11 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "cancel_hotkey",
         Kind::Shortcut(HotkeySlot::Cancel),
-        "Toggle mode's cancel shortcut, Escape by default: discards the recording, \
-         nothing pasted or saved. Hex takes the key only while a toggled recording runs, \
-         and in every trigger mode with labs.cancel_any_mode on",
+        "Toggle mode's cancel shortcut, Escape by default: discards the dictation \
+         before delivery, so nothing is pasted; a cancelled or failed one keeps its \
+         audio in History for Retry unless retention is Off. Hex takes the key while \
+         a toggled recording runs and while the newest dictation can still be \
+         cancelled, and in every trigger mode with labs.cancel_any_mode on",
     ),
     optional(
         "raw_dictation_hotkey",

@@ -38,8 +38,8 @@ pub(super) fn interrupted_dictation(
     if let Some((clip, context)) = salvaged {
         let reply = print.take();
         let submit = |clip| match reply {
-            Some(reply) => worker.transcribe_printed(clip, reply, raw, context, None),
-            None => worker.transcribe(clip, target, context, None),
+            Some(reply) => worker.transcribe_printed_unpaired(clip, reply, raw, context),
+            None => worker.transcribe_unpaired(clip, target, context),
         };
         if salvage_dictation(clip, submit, device, events, indicator)?.is_some() {
             // The capture ended with a job, not a failure: the HUD keeps
