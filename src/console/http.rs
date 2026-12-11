@@ -1,5 +1,6 @@
-//! Small, bounded HTTPS exchanges for Console. No helper ever logs a URL,
-//! header, request body, or response body.
+//! Small HTTPS exchanges for Console. Most are bounded; a transcription POST
+//! has no deadline. No helper ever logs a URL, header, request body, or
+//! response body.
 
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ pub(crate) fn get(
     timeout: Duration,
     max_response: usize,
 ) -> Result<Response, String> {
-    let agent = agent(url, timeout);
+    let agent = agent(url, Some(timeout));
     let mut request = agent
         .get(url)
         .header("Accept", "application/json")
@@ -32,6 +33,29 @@ pub(crate) fn post_json(
     timeout: Duration,
     max_response: usize,
 ) -> Result<Response, String> {
+    post_json_with_timeout(url, body, headers, Some(timeout), max_response)
+}
+
+/// One Console POST with no client-side deadline. A transcription may
+/// legitimately wait on a slow upload or a provider that reasons for minutes,
+/// so this exchange ends only with a response, a transport error, or the
+/// process.
+pub(crate) fn post_json_unbounded(
+    url: &str,
+    body: &[u8],
+    headers: &[(&str, &str)],
+    max_response: usize,
+) -> Result<Response, String> {
+    post_json_with_timeout(url, body, headers, None, max_response)
+}
+
+fn post_json_with_timeout(
+    url: &str,
+    body: &[u8],
+    headers: &[(&str, &str)],
+    timeout: Option<Duration>,
+    max_response: usize,
+) -> Result<Response, String> {
     let agent = agent(url, timeout);
     let mut request = agent
         .post(url)
@@ -44,16 +68,23 @@ pub(crate) fn post_json(
     finish(url, request.send(body), max_response)
 }
 
-fn agent(url: &str, timeout: Duration) -> ureq::Agent {
+fn agent(url: &str, timeout: Option<Duration>) -> ureq::Agent {
     crate::net::agent(url, |config| {
-        config
+        let config = config
             .https_only(true)
             // In particular, device and token POSTs must never replay their
             // payload at a redirect target. Authenticated requests also keep
             // their bearer token on this one origin.
             .max_redirects(0)
             .http_status_as_error(false)
-            .timeout_global(Some(timeout))
+            .timeout_global(timeout);
+        if timeout.is_none() {
+            // net's 15-second connect cap is for downloads and catalog reads.
+            // A transcription with no deadline has no connect deadline either.
+            config.timeout_connect(None)
+        } else {
+            config
+        }
     })
 }
 

@@ -16,9 +16,18 @@ where Option sits on a Mac ([#2278](https://github.com/anomalyco/hex/issues/2278
 In **Hold** mode, hold Alt while speaking and release it to transcribe and
 paste. In **Toggle** mode, press Alt to start and again to finish, or press
 the **Cancel** shortcut (Escape by default) to throw the recording away; Hex
-takes that key only while a recording runs. Hold mode has no cancel shortcut
-(releasing the hold transcribes and pastes). Alt is the shortcut only while it is held
-alone: another key, or a modifier the shortcut doesn't include, joining it
+takes that key while a recording runs or the newest dictation is still
+finishing or can be cancelled. Hold mode has no cancel shortcut (releasing
+the hold transcribes and pastes). A cancel keeps a recoverable History entry
+with the recording's audio for a manual Retry (unless retention is Off). Starting again (the shortcut, or
+`hex dictation start`/`toggle`) while the last user dictation is still
+finishing or transcribing replaces it: Hex cancels that one, which becomes a
+Cancelled History recovery entry and never pastes or resubmits, then records
+the new one. If its paste has already begun, that paste stands. A press while a
+recording is already under way keeps its existing Hold, Toggle, or double-tap
+meaning, and a programmatic `/dictations` capture is never cancelled this way.
+Alt is the shortcut only while it is held alone: another key, or a modifier
+the shortcut doesn't include, joining it
 makes an ordinary chord for the app in front (Alt-tab, Alt+F4, Alt+Shift for
 the input language, or Ctrl on the way to Ctrl+Alt+V), which cancels the
 press before anything is transcribed, and AltGr keeps typing on the layouts
@@ -223,8 +232,9 @@ from Explorer, the Start menu, or login opens no console window. Run from a
 terminal, it prints startup errors there, then the app leaves the terminal and
 has no stdout or stderr.
 Successful pasted dictations are retained, subject to the selected retention
-window and hard size limits, in `history.json`. Captured audio is never retained
-by default.
+window and hard size limits, in `history.json`. Successful captured audio is
+never retained by default, but a failed or cancelled dictation keeps an
+owner-only recovery WAV so History can Retry it; see `docs/cli.md`.
 
 ## Control commands
 

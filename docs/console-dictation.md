@@ -1,9 +1,9 @@
 # OpenCode Console dictation
 
 OpenCode Console is a first-class Speech model card, not a Labs feature. It
-sends ordinary listener dictation (a shortcut, or `hex dictation`) to the
-signed-in Console model while Meetings, Annotate, the local API
-(`/dictations`, `/streams`, and `/transcriptions`), and local model
+sends listener dictation (a shortcut, `hex dictation`, or the local API's
+`/dictations`) to the signed-in Console model while Meetings, Annotate, the
+read-only local APIs (`/streams` and `/transcriptions`), and local model
 preparation stay local.
 
 
@@ -34,10 +34,13 @@ Console selected and starts no local work.
 The source choice is pinned before the capture's audio stream begins; a later
 capture sees a card change. A missing Console model or login is an explicit
 failure, never a silent fallback to local inference. Local keeps every existing
-path. A `hex dictation` capture shares the shortcut path. Meetings, Annotate,
-local API `/dictations`, `/streams`, and `/transcriptions` never use the
-Console backend. Console has no `TranscriptionModelId` and does not enter
-local downloads, readiness, recents, or model lifecycle.
+path. A `hex dictation` capture shares the shortcut path. A local API
+`/dictations` capture pins the same choice when it starts, but is audio-only: it
+never collects the card's Clipboard or Screenshot context. Its 201 reply, and
+the TypeScript SDK's `recording.backend`, report the resolved pin. Meetings,
+Annotate, and the read-only local APIs `/streams` and `/transcriptions` never
+use the Console backend. Console has no `TranscriptionModelId` and does not
+enter local downloads, readiness, recents, or model lifecycle.
 
 ```ts
 Console dictation capture
@@ -45,20 +48,72 @@ Console dictation capture
 │   -> no local live stream, model load, unload, or reload for this capture
 ├── Release -> bounded context finish -> serial RemoteWorker queue
 │   -> two waiting requests plus one active request; excess work fails safely
+│   -> a newer user start replaces the previous unfinished user dictation
 │   -> one non-streaming Chat Completions request, source=remote
 │   -> inference wait -> ordered processing/History/paste as usual
-└── Busy, missing model/login, deadline, cancellation, or HTTP/provider error
+└── Busy, missing model/login, cancellation, shutdown, or HTTP/provider error
     -> visible privacy-safe failure; a newer microphone capture still starts
 ```
+
+A user start while the newest previous user dictation is still finishing or
+transcribing cancels that one instead of queueing behind it. The replaced
+dictation becomes a Cancelled History recovery entry and never pastes or
+resubmits; if its paste was already under way, that paste stands. The new
+recording still starts. Programmatic `/dictations` Service captures are
+outside this rule: a user start never cancels one, and their requests may
+still wait in the worker queue.
 
 On Linux and Windows the output worker finishes the pinned context and submits
 the request; on macOS the existing dictation inference worker does, so the
 shortcut path never waits for an attachment or the network. macOS's remote
 network wait does not hold the local dictation inference guard, so Meetings and
-Annotate can use their own local model meanwhile. One 300-second deadline
-starts at submission and covers queue wait plus the HTTP exchange, itself
-capped at 120 seconds; a cancelled queued job never runs, and a panicking or
-stopped worker fails its waiter instead of hanging.
+Annotate can use their own local model meanwhile. Connecting, queue wait, and
+the HTTP exchange have no fixed deadline: a long recording, a slow upload, or
+a provider that reasons for minutes may take as long as it needs. On the
+Console path, Hex adds no fixed connect, request, job, or finish deadline of
+its own, and never aborts a stuck exchange; a caller's HTTP client or runtime
+may still impose one. An accepted cancel suppresses that dictation's paste,
+success History entry, and done tone. A cancelled queued job never runs; an
+exchange already in flight cannot be interrupted, so cancelling it discards
+its eventual text. The
+cancelled or failed capture's audio is kept in History for a manual Retry,
+even while Labs › Keep recordings is off (unless History retention is Off);
+Retry sends the saved audio only, with the pinned provider, model, and variant
+(or the current Console selection when the capture pinned none), and never
+replays clipboard or screenshot context, which were not saved. A panicking or
+stopped worker fails its waiter instead of hanging. Genuine transport, HTTP,
+and provider failures still return to the output stage; there is no automatic
+retry.
+
+The local API's `POST /dictations` follows the same pin. It is audio-only: a
+programmatic capture builds the same provider, model, and variant pin, but
+never the Clipboard or Screenshot context, before any attachment worker would
+start. Its 201 reply adds `"backend": "local" | "console"`, which the
+TypeScript SDK exposes as `recording.backend`; a host that predates the field
+always transcribed locally, so an absent value decodes as `"local"`. Unlike a
+shortcut, the capture keeps the service output target: it never processes,
+pastes, updates Paste Last, or records History. A programmatic capture is a
+Service job: Hex's Cancel binding, including the latest-dictation cancel
+after submit, never targets it, and it creates no History recovery entry; its
+own cancel works only before finish. `/dictations/{id}/finish` waits 120 seconds for a
+local pin. A Console pin has no deadline: it answers
+once the capture loop has the transcript or a real error, or
+`503 service-capture-unavailable` / `503 shutting-down` if the capture loop or
+Hex stops first. It waits on its own admitted thread, so `/health` and
+`/heartbeat` stay available while the provider works. A caller that
+disconnects or times out can leave that waiter running until the capture
+answers or Hex shuts down; retries should call the idempotent finish and must
+not assume Hex applied a network deadline. A repeated finish is idempotent
+and answers the remembered result; every finish error, including
+`503 service-capture-busy`, `409`, and a local `504 dictation-timeout`,
+keeps that dictation's pin for the retry. The API remembers recent
+Console-pinned ids, so a finish retried after a newer start still waits
+without a deadline.
+`POST /dictations/{id}/cancel` after a finish was submitted answers
+`409 dictation-finishing` and does not withdraw the request. Where the host
+streams partials, a Console capture started with `"partials": true` is
+accepted but publishes none, and its stream ends at finish; macOS does not
+provide client partials at all, so its iterable ends without a value.
 
 Sign in uses Console's device authorization: the card shows the user code and
 same-origin verification URL, opens that URL, and polls until approval,
@@ -171,7 +226,8 @@ Checks: `the_console_card_is_the_only_runtime_opt_in`,
 `a_local_model_stays_clickable_while_console_dictates`, the catalog
 fixtures in `console::catalog`, the session-family/symlink tests in
 `console::session`, request-shape and `Source::Remote` tests, serial queue,
-cancellation, panic, and timeout tests in `transcription::remote_worker`,
+cancellation, panic, slow-exchange, and in-flight-cancellation tests in
+`transcription::remote_worker`,
 provider/image UI filter, variant-choice/stale-variant, and default-model
 tests, pure Linux backend-dispatch/error-mapping tests, and the General Console
 picker goldens. A real Linux Console smoke succeeded before this UI move; no
@@ -201,8 +257,9 @@ separate optional frontmost-window attachment uses a quiet ScreenCaptureKit
 read on macOS, the approved Linux X11, Sway 1.12+/river/wayfire/labwc, and KDE
 backends, or Windows.Graphics.Capture; it is one dictation's context, never an
 Annotate recording. Annotate captures keep their own audio sink and
-transcription path. Meetings and the read-only local APIs likewise never use
-the Console backend.
+transcription path. Meetings and the read-only local APIs (`/streams`,
+`/transcriptions`) likewise never use the Console backend; only `/dictations`
+follows the card.
 
 With Console selected, listener start does not require a local model and the
 local engine starts parked; hotkey model preparation and reload stay out of
@@ -225,9 +282,14 @@ attached to a newer recording.
 
 Listener shutdown stops Console work before joining its worker: Linux and
 Windows shut the remote worker down before joining the single output worker,
-and macOS does so before draining inference, so a network wait never holds
-Quit. A cancelled queued job never runs; macOS also fails a submission that
-races shutdown instead of starting a new worker.
+and macOS does so before draining inference, so a waiting job fails at once
+instead of holding Quit. A blocking exchange already in flight cannot be
+interrupted; it is left running and discarded when Hex exits. A cancelled
+queued job never runs; macOS also fails a submission that races shutdown
+instead of starting a new worker. On macOS, Labs › Keep cancelled words (off
+by default) lets a local shortcut capture's cancel save one entry with its
+local words, WAV, and Retry target; a Console capture never invokes that local
+writer.
 
 ## Settings and Control Surface
 

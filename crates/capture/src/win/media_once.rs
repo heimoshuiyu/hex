@@ -232,7 +232,7 @@ fn capture(window: isize, long_edge: u32) -> Result<WindowImage> {
     Ok(WindowImage {
         width: image.width,
         height: image.height,
-        rgba: image.rgba,
+        rgba: image.rgba.to_vec(),
     })
 }
 

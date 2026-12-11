@@ -1224,6 +1224,7 @@ impl LinuxDesktopHost {
                             Default::default(),
                             Default::default(),
                             mpsc::channel().1.into(),
+                            crate::dictation::cancel::LatestJob::default(),
                         )?;
                     }
                 }

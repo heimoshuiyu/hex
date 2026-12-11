@@ -15,7 +15,9 @@
 use std::time::Instant;
 
 use crate::dictation::paste_last::LastDictation;
-use crate::history::{History, HistoryDraft, HistoryKind, HistoryProcessing, Recording};
+use crate::history::{
+    History, HistoryDraft, HistoryKind, HistoryProcessing, HistoryRetry, Recording,
+};
 
 /// Error reported when the speech model returned empty or whitespace-only text
 /// without a stop phrase explaining it.
@@ -455,6 +457,61 @@ pub(crate) fn record_history(
         Ok(id) => id,
         Err(error) => {
             tracing::warn!(%error, "could not record dictation history");
+            None
+        }
+    }
+}
+
+/// Records an accepted dictation whose transcription failed, keeping its
+/// audio for a manual retry.
+pub(crate) fn record_failure(
+    history: Option<&History>,
+    target: OutputTarget,
+    audio_ms: u64,
+    recording: Option<Recording>,
+    retry: HistoryRetry,
+    error: &str,
+) -> Option<u64> {
+    let history = history?;
+    let recording = recording?;
+    let kind = target.history_kind(false)?;
+    let model = match retry.model.clone() {
+        Some(model) => Some(model),
+        // A Console capture with no model selected resolves the current
+        // selection at Retry; a local one names the model that ran.
+        None if retry.is_local() => crate::history::dictation_model(),
+        None => None,
+    };
+    match history.record_failure(
+        HistoryDraft::failed(kind, audio_ms, recording, model),
+        error.to_owned(),
+        retry,
+    ) {
+        Ok(id) => id,
+        Err(error) => {
+            tracing::warn!(%error, "could not record a failed dictation");
+            None
+        }
+    }
+}
+
+/// Records a user cancellation for History. `text` is Some only when the
+/// words were already available; nothing is pasted or resubmitted.
+pub(crate) fn record_cancelled(
+    history: Option<&History>,
+    target: OutputTarget,
+    audio_ms: u64,
+    recording: Option<Recording>,
+    retry: HistoryRetry,
+    text: Option<String>,
+) -> Option<u64> {
+    let history = history?;
+    let recording = recording?;
+    let kind = target.history_kind(false)?;
+    match history.record_cancelled(kind, audio_ms, recording, retry, text) {
+        Ok(id) => id,
+        Err(error) => {
+            tracing::warn!(%error, "could not record a cancelled dictation");
             None
         }
     }
@@ -1032,6 +1089,65 @@ mod tests {
         let kinds: Vec<_> = entries.iter().map(|entry| entry.kind).collect();
         assert!(kinds.contains(&HistoryKind::Send));
         assert!(kinds.contains(&HistoryKind::Printed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replaced_dictation_keeps_one_cancelled_entry_and_pastes_only_the_new_text() {
+        let (history, dir) = temp_history("replacement");
+        let cancelled = record_cancelled(
+            Some(&history),
+            OutputTarget::Paste,
+            1_000,
+            Some(Recording::recovery_owned(vec![0.2; 1_600]).unwrap()),
+            HistoryRetry::local(),
+            None,
+        );
+        assert!(cancelled.is_some());
+
+        let mut adapter = MockAdapter::default();
+        let outcome = deliver_with_flags(
+            input(OutputTarget::Paste, "replacement words"),
+            Some(&history),
+            &mut adapter,
+            None,
+            "",
+            false,
+            false,
+            false,
+            |_, _| false,
+        )
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            DeliveryOutcome::Delivered { text, .. } if text == "replacement words"
+        ));
+        assert_eq!(
+            adapter
+                .calls
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["replacement words"],
+            "only the replacement is inserted"
+        );
+
+        let entries = history.search("");
+        assert_eq!(entries.len(), 2, "one replaced entry and one new entry");
+        assert_eq!(entries.iter().filter(|entry| entry.cancelled).count(), 1);
+        let replaced = entries
+            .iter()
+            .find(|entry| entry.cancelled)
+            .expect("the replaced dictation keeps a cancelled entry");
+        assert!(
+            replaced.has_recording(),
+            "the replaced audio stays available for Retry"
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.final_text == "replacement words" && !entry.cancelled)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

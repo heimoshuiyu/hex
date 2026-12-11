@@ -716,6 +716,7 @@ mod tests {
         include_str!("../rune_ui/find_popover/rank.rs"),
         include_str!("../rune_ui/find_popover/sidebar.rs"),
         include_str!("../rune_ui/history.rs"),
+        include_str!("../rune_ui/history/recovery.rs"),
         include_str!("../rune_ui/history/heatmap.rs"),
         include_str!("../rune_ui/history/stats.rs"),
         include_str!("../rune_ui/history/selection.rs"),

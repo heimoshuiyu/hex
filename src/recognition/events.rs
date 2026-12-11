@@ -65,6 +65,23 @@ pub(super) fn handle_dictation_event(
                 message: Some(error),
             });
         }
+        WorkerEvent::Cancelled {
+            job_id,
+            target,
+            recording,
+            audio_ms,
+        } => {
+            tracing::info!(
+                audio_ms,
+                recording = recording.is_some(),
+                target = ?target,
+                "dictation cancelled"
+            );
+            events.dictation(DictationPhase::Cancelled, "")?;
+            indicator.send(DictationIndicatorEvent::JobCancelled {
+                job_id: job_id.value(),
+            });
+        }
         WorkerEvent::Stage { job_id, stage } => {
             indicator.send(match stage {
                 DictationJobStage::Transcribing => DictationIndicatorEvent::Transcribing {
