@@ -277,11 +277,13 @@ impl JobControl {
 
 mod inference_worker;
 mod ordered;
+mod process_text;
 mod remote;
 mod salvage;
 
 use inference_worker::{join as join_worker, run as run_inference_worker};
 use ordered::{OrderedOutputs, OutputTicket, TicketKind};
+use process_text::process_job_text;
 use remote::{PendingRemote, RemoteOwner};
 
 pub struct DictationWorker {
@@ -1142,35 +1144,6 @@ fn run_processor_worker(
         }
     }
 }
-
-/// Select processing when the worker reaches the job; the stage precedes processing.
-fn process_job_text(
-    job: &ProcessorJob,
-    profiles: impl FnOnce() -> crate::dictation::processor::Profiles,
-    processing: impl FnOnce(),
-) -> crate::dictation::processor::Processed {
-    let profiles = profiles();
-    // A voice prompt can run a request even when the mode's own rewrite and
-    // transformations are off, so the HUD shows its stage too.
-    if profiles.processes(&job.context)
-        || profiles.voice_prompts(
-            &job.text,
-            &job.language,
-            &job.context,
-            crate::dictation::processor::Source::Dictation,
-        )
-    {
-        processing();
-    }
-    profiles.process_cancellable(
-        &job.text,
-        &job.language,
-        &job.context,
-        &AtomicBool::new(false),
-        crate::dictation::processor::Source::Dictation,
-    )
-}
-
 #[cfg(hex_capture)]
 mod words;
 #[cfg(hex_capture)]
@@ -1952,10 +1925,7 @@ mod tests {
     #[test]
     fn a_cancelled_output_never_pastes_and_the_next_one_does() {
         let mut calls = Vec::new();
-        let mut paste = |text: &str, _mode: PasteMode, _audio: Option<&[f32]>| {
-            calls.push(text.to_owned());
-            Ok(text.to_owned())
-        };
+
         let mut last_transcript = None;
         let mut pending = PendingSend::default();
         let timings = processing_job(TranscriptionTarget::Paste).timings;
@@ -1983,7 +1953,10 @@ mod tests {
                     paste_audio: None,
                 })),
             },
-            &mut paste,
+            &mut |text: &str, _mode: PasteMode, _audio: Option<&[f32]>| {
+                calls.push(text.to_owned());
+                Ok(text.to_owned())
+            },
             &mut last_transcript,
             None,
             &mut pending,
@@ -2012,7 +1985,10 @@ mod tests {
                     paste_audio: None,
                 })),
             },
-            &mut paste,
+            &mut |text: &str, _mode: PasteMode, _audio: Option<&[f32]>| {
+                calls.push(text.to_owned());
+                Ok(text.to_owned())
+            },
             &mut last_transcript,
             None,
             &mut pending,
@@ -2833,7 +2809,7 @@ mod tests {
     fn a_remote_submit_after_shutdown_fails_instead_of_starting_a_worker() {
         let mut remote = RemoteOwner::default();
         assert!(remote.stop().is_none(), "no worker had started");
-        assert!(remote.stopping);
+        assert!(remote.running().is_err());
         assert!(remote.worker.is_none());
 
         let request = crate::transcription::remote::RemoteRequest::new(
@@ -2850,10 +2826,7 @@ mod tests {
             Ok(_) => panic!("a stopped owner started a remote worker"),
             Err(error) => error,
         };
-        assert!(
-            error.contains("remote transcription worker stopped"),
-            "{error}"
-        );
+        assert_eq!(error, "Remote transcription: worker stopped");
         assert!(
             remote.worker.is_none(),
             "a stopped owner keeps no worker to start"

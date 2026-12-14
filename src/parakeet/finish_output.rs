@@ -157,6 +157,7 @@ pub(super) fn finish_output(
                 super::output_history::deliver_completed(
                     target,
                     completed,
+                    retry,
                     paste,
                     last_transcript,
                     history,

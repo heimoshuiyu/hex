@@ -135,6 +135,7 @@ impl Feature {
             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
             Self::Translate => "Translate",
+            Self::ConsoleDictation => "OpenCode Console dictation",
         }
     }
 
@@ -513,6 +514,9 @@ impl Feature {
                 "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording."
             }
             Self::Translate => "Translate your speech into another language.",
+            Self::ConsoleDictation => {
+                "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model"
+            },
         }
     }
 }

@@ -355,6 +355,10 @@ mod tests {
 
         settings.remote_transcription.backend =
             crate::app_settings::RemoteTranscriptionBackend::Console;
+        let lab_off = console_menu_entry(&settings, true);
+        assert!(!lab_off.selected, "Lab off projects Console back to Local");
+
+        settings.labs.console_dictation = true;
         let empty = console_menu_entry(&settings, true);
         assert_eq!(empty.title, "OpenCode Console");
         assert!(empty.selected);
@@ -401,6 +405,7 @@ mod tests {
         assert!(saved.selected, "Local checks the saved local model");
         assert!(!saved.enabled, "the saved local model is already in use");
 
+        settings.labs.console_dictation = true;
         settings.remote_transcription.backend =
             crate::app_settings::RemoteTranscriptionBackend::Console;
         let console = model_menu_entries(&settings, false, installed);
@@ -430,6 +435,7 @@ mod tests {
         use crate::desktop::host::DesktopUpdateStatus;
         let mut settings = AppSettings::default();
         settings.remember_transcription(TranscriptionSelection::default());
+        settings.labs.console_dictation = true;
         settings.remote_transcription.backend =
             crate::app_settings::RemoteTranscriptionBackend::Console;
         let models = model_menu_entries(&settings, false, |model, _| {

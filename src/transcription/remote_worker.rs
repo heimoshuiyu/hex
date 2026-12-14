@@ -22,12 +22,16 @@ const POLL: Duration = Duration::from_millis(100);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 pub(crate) const CANCELLED: &str = "remote transcription was cancelled";
 pub(crate) const STOPPED: &str = "remote transcription worker stopped";
+const CANCELLED_CANONICAL: &str = "Remote transcription: was cancelled";
+const STOPPED_CANONICAL: &str = "Remote transcription: worker stopped";
 
 /// Whether `error` is an internal cancellation or shutdown rather than a
-/// real transcription failure or a user cancel; `wait` may wrap it with the
-/// remote failure prefix.
+/// real transcription failure or a user cancel; raw workers and `wait`'s
+/// canonical `Remote transcription: ` prefix both count.
 pub(crate) fn is_internal(error: &str) -> bool {
-    error == CANCELLED || error.ends_with(CANCELLED) || error == STOPPED || error.ends_with(STOPPED)
+    [CANCELLED, CANCELLED_CANONICAL, STOPPED, STOPPED_CANONICAL]
+        .iter()
+        .any(|marker| error == *marker || error.ends_with(*marker))
 }
 
 struct Job {
@@ -434,13 +438,23 @@ mod tests {
     }
 
     #[test]
+    fn internal_cancellation_and_shutdown_stay_internal_after_branding() {
+        assert!(is_internal(CANCELLED));
+        assert!(is_internal(&remote::failure(CANCELLED)));
+        assert!(is_internal(STOPPED));
+        assert!(is_internal(&remote::failure(STOPPED)));
+        assert!(!is_internal(&remote::failure(
+            "remote transcription failed with HTTP 500"
+        )));
+        assert!(!is_internal(&remote::failure("no model")));
+    }
+
+    #[test]
     fn a_panicking_worker_fails_waiters_instead_of_hanging_them() {
         let mut worker = RemoteWorker::start_runner(|_| panic!("fixture worker panic")).unwrap();
         let first = worker.submit(request(1.0)).unwrap();
-        assert_eq!(
-            first.wait().unwrap_err(),
-            "Remote transcription: remote transcription worker stopped"
-        );
+        // One brand, never "Remote transcription: remote transcription …".
+        assert_eq!(first.wait().unwrap_err(), remote::failure(STOPPED));
         worker.shutdown();
         assert!(worker.submit(request(2.0)).is_err());
     }

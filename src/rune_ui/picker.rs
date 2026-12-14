@@ -708,10 +708,11 @@ pub(super) fn modal(ui: &Ui, p: Paint) -> Vec<El> {
             } else {
                 compare_heading(ui, p, &language, &mut menus)
             });
-            col()
-                .key("compare-with-console")
-                .child(console::card(ui, p, &mut console_overlays))
-                .child(compare::body(ui, p, &entries, &language))
+            let mut compare = col().key("compare-with-console");
+            if crate::app_settings::console_dictation_available(&ui.settings) {
+                compare = compare.child(console::card(ui, p, &mut console_overlays));
+            }
+            compare.child(compare::body(ui, p, &entries, &language))
         }
         View::All => {
             let shown = shown_models(ui, &language);
@@ -1054,6 +1055,7 @@ mod tests {
     #[test]
     fn console_selection_needs_a_saved_model_not_local_readiness() {
         let mut settings = AppSettings::default();
+        settings.labs.console_dictation = true;
         settings.remote_transcription.backend =
             crate::app_settings::RemoteTranscriptionBackend::Console;
         let picker = Picker {

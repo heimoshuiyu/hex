@@ -304,6 +304,7 @@ pub(super) fn process_job(
             &mut recording,
             typing,
             context,
+            retry.clone(),
             by_shortcut,
             &cancel,
         )
@@ -494,6 +495,7 @@ impl DictationOutput {
         recording: &mut Option<crate::history::Recording>,
         mut typing: Option<crate::linux::live_typing::Session>,
         context: crate::dictation::context::ContextSnapshot,
+        retry: Option<crate::history::HistoryRetry>,
         by_shortcut: bool,
         cancel: &JobCancel,
     ) -> Result<String> {
@@ -531,6 +533,7 @@ impl DictationOutput {
             inference_ms,
             total_started: started,
             recording: recording.take(),
+            retry,
             allow_yolo: by_shortcut,
         };
         let mut adapter = LinuxOutputAdapter {

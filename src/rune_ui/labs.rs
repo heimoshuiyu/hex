@@ -742,6 +742,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
     // Every OS's settings views can draw their rows in the new groups.
     rows.push(row(Feature::NewSettingsWindow, Some(&PANEL)));
+    // General's speech model picker offers an OpenCode Console card.
+    rows.push(row(Feature::ConsoleDictation, Some(&GLOBE)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
     rows.push(row(Feature::KeepOnClipboard, None));
@@ -1132,6 +1134,19 @@ fn flip(ui: &mut Ui, lab: Lab) {
         // Hex hears the browser through System Audio Recording.
         Feature::PauseBrowser if on && !ui.platform.system_audio => {
             ui.ask(super::platform::PlatformRequest::SystemAudio);
+        }
+        // Cancel any in-flight Console login or catalog poll when the lab
+        // turns off, and close any open Console picker menu.
+        Feature::ConsoleDictation if !on => {
+            super::picker::console::deactivate(ui);
+            if matches!(
+                ui.open,
+                Some(super::Menu::Pick(
+                    "console-provider" | "console-model" | "console-variant"
+                ))
+            ) {
+                ui.open = None;
+            }
         }
         _ => {}
     }

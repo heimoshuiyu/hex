@@ -232,15 +232,13 @@ impl CaptureState {
     }
 
     /// A cancel with nothing recording targets the newest submitted job,
-    /// or marks the release tail that will become one.
+    /// or marks the release tail that will become one. Returns whether that
+    /// job will now not paste; the hook's caller writes its log line after
+    /// the lock, as the callback itself must stay short.
     pub(super) fn cancel_pending(&self) -> bool {
-        if self.is_idle() && self.latest.wants_key() {
-            let outcome = self.latest.cancel();
-            tracing::info!(?outcome, "dictation cancel");
-            true
-        } else {
-            false
-        }
+        self.is_idle()
+            && self.latest.wants_key()
+            && self.latest.cancel() == crate::dictation::cancel::CancelOutcome::Cancelled
     }
 
     pub(super) fn cancel(&mut self) -> Option<HotkeyAction> {

@@ -99,8 +99,10 @@ impl WindowsHotkeyMonitor {
         *STOP_PHRASE.lock().unwrap_or_else(|e| e.into_inner()) = phrase;
         if !send_event(state, HotkeyAction::Finish, time) {
             // The listener never takes the phrase, so it must not leak into
-            // the next Finish.
+            // the next Finish, and the tail this hands-free finish began is
+            // dropped with it.
             *STOP_PHRASE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            state.capture.rollback_finish();
             return false;
         }
         true

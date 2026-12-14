@@ -951,13 +951,14 @@ mod tests {
             "Local prepares nothing"
         );
 
-        let console = AppSettings {
+        let mut console = AppSettings {
             remote_transcription: RemoteTranscriptionSettings {
                 backend: RemoteTranscriptionBackend::Console,
                 ..Default::default()
             },
             ..local.clone()
         };
+        console.labs.console_dictation = true;
         let host = FakeHost {
             settings: console.clone(),
             ..Default::default()

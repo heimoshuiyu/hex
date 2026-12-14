@@ -258,6 +258,11 @@ pub fn retranscribe(path: &Path, selection: TranscriptionSelection) -> Result<St
 /// screenshot were never stored, so none is replayed. Blocks; call it off
 /// the UI thread.
 pub fn retry_remote(path: &Path, retry: &HistoryRetry) -> Result<String, String> {
+    if !crate::labs::console_dictation() {
+        return Err(
+            "Turn on Labs › OpenCode Console dictation to retry this recording.".to_string(),
+        );
+    }
     let provider = retry
         .provider
         .as_deref()
@@ -424,6 +429,20 @@ mod tests {
         assert!(
             answered.expect("Transcribe again never answered").is_err(),
             "a missing model cannot transcribe"
+        );
+    }
+
+    #[test]
+    fn retry_remote_is_blocked_when_console_dictation_lab_is_off() {
+        crate::labs::apply(&crate::app_settings::LabsSettings::default());
+        let error = retry_remote(
+            Path::new("/nonexistent/recording.wav"),
+            &HistoryRetry::console("opencode", "gemini-4-hydrogen", Some("low")),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "Turn on Labs › OpenCode Console dictation to retry this recording."
         );
     }
 }

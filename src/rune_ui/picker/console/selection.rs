@@ -143,6 +143,7 @@ pub(in crate::rune_ui) fn fixture_long(ui: &mut Ui) {
 /// General's signed-in Console card with the catalog and account state a
 /// scene needs.
 pub(in crate::rune_ui) fn fixture(ui: &mut Ui) {
+    ui.settings.labs.console_dictation = true;
     ui.settings.remote_transcription.backend = RemoteTranscriptionBackend::Console;
     ui.picker.console.auth = super::AuthState::SignedIn;
     ui.picker.console.models = vec![

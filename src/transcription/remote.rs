@@ -335,12 +335,27 @@ fn request_with_context(
     })
 }
 
+/// Returns a remote failure with exactly one canonical prefix:
+/// `Remote transcription: `. An inner error that already starts with
+/// `remote transcription` in any case (with or without its colon) is
+/// normalized instead of duplicated.
 pub(crate) fn failure(error: impl Into<String>) -> String {
+    const PREFIX: &str = "Remote transcription: ";
+    const BRAND: &str = "remote transcription";
     let error = error.into();
-    if error.starts_with("Remote transcription") {
-        error
+    let branded = error
+        .get(..BRAND.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(BRAND));
+    if !branded {
+        return format!("{PREFIX}{error}");
+    }
+    let rest = &error[BRAND.len()..];
+    let rest = rest.strip_prefix(':').unwrap_or(rest);
+    let rest = rest.strip_prefix(' ').unwrap_or(rest);
+    if rest.is_empty() {
+        "Remote transcription".to_owned()
     } else {
-        format!("Remote transcription: {error}")
+        format!("{PREFIX}{rest}")
     }
 }
 
@@ -366,6 +381,11 @@ pub(crate) fn transcribe(console: &Console, request: RemoteRequest) -> Result<Tr
 }
 
 fn transcribe_inner(console: &Console, request: RemoteRequest) -> Result<Transcribed, String> {
+    // DisableOpenCodeProcessing: a locked organization gets no upload at all,
+    // whichever capture pinned this request.
+    if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing) {
+        return Err("OpenCode processing is managed by your organization".into());
+    }
     let started = Instant::now();
     let prepared = prepare(&request)?;
     log_prepared_metadata(&request, &prepared);
@@ -808,6 +828,37 @@ mod tests {
         }
     }
 
+    /// Every remote failure has one canonical brand, even when an inner
+    /// lowercase or already-branded error passes through.
+    #[test]
+    fn a_failure_is_branded_once() {
+        assert_eq!(
+            failure("remote transcription worker stopped"),
+            "Remote transcription: worker stopped"
+        );
+        assert_eq!(
+            failure(crate::transcription::remote_worker::STOPPED),
+            "Remote transcription: worker stopped"
+        );
+        assert_eq!(
+            failure("remote transcription failed with HTTP 500"),
+            "Remote transcription: failed with HTTP 500"
+        );
+        assert_eq!(
+            failure("Remote transcription: no model"),
+            "Remote transcription: no model"
+        );
+        assert_eq!(
+            failure("REMOTE TRANSCRIPTION: Already branded"),
+            "Remote transcription: Already branded"
+        );
+        assert_eq!(failure("no model"), "Remote transcription: no model");
+        assert_eq!(
+            failure("ordinary inner error"),
+            "Remote transcription: ordinary inner error"
+        );
+    }
+
     #[test]
     fn request_body_has_the_exact_non_streaming_shape() {
         let prepared = prepare_with_session(&request(), "session-fixture".into()).unwrap();
@@ -951,6 +1002,12 @@ clipboard context
         settings.remote_transcription.console.provider_key = "opencode".into();
         settings.remote_transcription.console.model_id = "audio-model".into();
         settings.remote_transcription.console.variant = "high".into();
+        assert!(
+            RemoteCapture::start(&settings).is_none(),
+            "Lab off projects back to Local even when backend is Console"
+        );
+
+        settings.labs.console_dictation = true;
         let capture = RemoteCapture::start(&settings).expect("Console capture");
         let request = capture.request(vec![0.0], Duration::ZERO).unwrap();
         assert_eq!(request.model.wire_model(), "audio-model");

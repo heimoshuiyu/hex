@@ -1042,7 +1042,9 @@ fn process_button(
                 if is_down && !state.cancel_down {
                     state.cancel_down = true;
                     if state.capture.is_idle() {
-                        state.capture.cancel_pending();
+                        if state.capture.cancel_pending() {
+                            watchdog::note_cancelled();
+                        }
                     } else {
                         // A long capture's first press asks and keeps recording.
                         let cancels = state
