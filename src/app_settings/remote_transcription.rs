@@ -96,6 +96,8 @@ pub struct RemoteTranscriptionSettings {
     pub include_screenshot: bool,
     /// Allow clipboard text to accompany a Console transcription request.
     pub include_clipboard: bool,
+    /// Allow canonical Vocabulary hotwords to accompany a Console transcription request.
+    pub include_hotwords: bool,
 }
 
 #[cfg(test)]
@@ -111,6 +113,7 @@ mod tests {
         assert_eq!(settings.console.variant, "");
         assert!(!settings.include_screenshot);
         assert!(!settings.include_clipboard);
+        assert!(!settings.include_hotwords);
     }
 
     #[test]
@@ -126,6 +129,7 @@ mod tests {
         settings.remote_transcription.console.variant = "low".into();
         settings.remote_transcription.include_clipboard = true;
         settings.remote_transcription.include_screenshot = true;
+        settings.remote_transcription.include_hotwords = true;
         assert!(!console_dictation_available(&settings));
         assert!(!remote_transcription_enabled(&settings));
 
@@ -154,6 +158,7 @@ mod tests {
         assert_eq!(settings.remote_transcription.console.variant, "low");
         assert!(settings.remote_transcription.include_clipboard);
         assert!(settings.remote_transcription.include_screenshot);
+        assert!(settings.remote_transcription.include_hotwords);
 
         // Turning it back on restores Console directly.
         settings.labs.console_dictation = true;
@@ -182,6 +187,7 @@ mod tests {
             },
             "include_screenshot": true,
             "include_clipboard": true,
+            "include_hotwords": true,
             "access_token": "not persisted",
             "refresh_token": "not persisted",
             "device_code": "not persisted",
@@ -196,6 +202,7 @@ mod tests {
         assert_eq!(saved["console"]["variant"], "high");
         assert_eq!(saved["include_screenshot"], true);
         assert_eq!(saved["include_clipboard"], true);
+        assert_eq!(saved["include_hotwords"], true);
         assert!(!saved.to_string().contains("not persisted"));
         for section in [&saved, &saved["console"]] {
             for key in [

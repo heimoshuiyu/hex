@@ -326,6 +326,9 @@ mod tests {
             saved.remote_transcription.backend = RemoteTranscriptionBackend::Console;
             saved.remote_transcription.console.provider_key = "opencode".into();
             saved.remote_transcription.console.model_id = "gemini-4-hydrogen".into();
+            saved.remote_transcription.include_clipboard = true;
+            saved.remote_transcription.include_screenshot = true;
+            saved.remote_transcription.include_hotwords = true;
 
             let mut loaded = saved.clone();
             policy.enforce(&mut loaded);
@@ -347,6 +350,9 @@ mod tests {
                 written.remote_transcription.console,
                 saved.remote_transcription.console
             );
+            assert!(written.remote_transcription.include_clipboard);
+            assert!(written.remote_transcription.include_screenshot);
+            assert!(written.remote_transcription.include_hotwords);
         }
     }
 

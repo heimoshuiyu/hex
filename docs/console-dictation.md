@@ -27,7 +27,7 @@ While **Labs › OpenCode Console dictation** is off (the default):
 While the Lab is on, General's Speech model picker includes an **OpenCode
 Console** card alongside the local cards. While Local is selected the card is a
 compact entry whose **Use** selects Console and expands its account, catalog,
-variant, Refresh models, Clipboard, and Screenshot controls. Opening Compare
+variant, Refresh models, Clipboard, Hotwords, and Screenshot controls. Opening Compare
 under Local starts no Console session or catalog read. Choosing any local card
 selects Local. The persisted `remote_transcription.backend` field is that
 card-selection state, defaulting to Local. The ordinary `transcription` pair
@@ -53,7 +53,7 @@ capture sees a card change. A missing Console model or login is an explicit
 failure, never a silent fallback to local inference. Local keeps every existing
 path. A `hex dictation` capture shares the shortcut path. A local API
 `/dictations` capture pins the same choice when it starts, but is audio-only: it
-never collects the card's Clipboard or Screenshot context. Its 201 reply, and
+never collects the card's Clipboard, Hotwords, or Screenshot context. Its 201 reply, and
 the TypeScript SDK's `recording.backend`, report the resolved pin. Meetings,
 Annotate, and the read-only local APIs `/streams` and `/transcriptions` never
 use the Console backend. Console has no `TranscriptionModelId` and does not
@@ -61,7 +61,7 @@ enter local downloads, readiness, recents, or model lifecycle.
 
 ```ts
 Console dictation capture
-├── Start -> pin provider/model/variant and independently enabled context
+├── Start -> pin provider/model/variant and independently enabled Clipboard, Hotwords, and Screenshot context
 │   -> no local live stream, model load, unload, or reload for this capture
 ├── Release -> bounded context finish -> serial RemoteWorker queue
 │   -> two waiting requests plus one active request; excess work fails safely
@@ -99,15 +99,15 @@ cancelled or failed capture's audio is kept in History for a manual Retry,
 even while Labs › Keep recordings is off (unless History retention is Off);
 Retry sends the saved audio only, with the pinned provider, model, and variant
 (or the current Console selection when the capture pinned none), and never
-replays clipboard or screenshot context, which were not saved. A panicking or
+replays clipboard, hotwords, or screenshot context, which were not saved. A panicking or
 stopped worker fails its waiter instead of hanging. Genuine transport, HTTP,
 and provider failures still return to the output stage; there is no automatic
 retry.
 
 The local API's `POST /dictations` follows the same pin. It is audio-only: a
 programmatic capture builds the same provider, model, and variant pin, but
-never the Clipboard or Screenshot context, before any attachment worker would
-start. Its 201 reply adds `"backend": "local" | "console"`, which the
+never the Clipboard, Hotwords, or Screenshot context, before any attachment
+worker would start. Its 201 reply adds `"backend": "local" | "console"`, which the
 TypeScript SDK exposes as `recording.backend`; a host that predates the field
 always transcribed locally, so an absent value decodes as `"local"`. Unlike a
 shortcut, the capture keeps the service output target: it never processes,
@@ -185,9 +185,12 @@ both directions of the switch, while an audio-only, delisted, or not-yet-loaded
 model is cleared conservatively. Turning Screenshot off never changes the
 selection.
 
-Clipboard and Screenshot are independent, default-off opt-ins on the Console
-card. Collection starts with the recording on helper threads, is bounded at
-submission by a shared two-second cap, and belongs only to that recording.
+Clipboard, Hotwords, and Screenshot are independent, default-off opt-ins on
+the Console card. Hotwords has no image capability: it does not depend on the
+Screenshot switch or on the platform's screenshot support, and toggling it
+never changes the provider, model, or variant. Collection starts with the
+recording on helper threads where needed, is bounded at submission by a shared
+two-second cap, and belongs only to that recording.
 Clipboard text is capped at 16 KiB and only plain-text clipboard MIME types
 are requested, so an image-only or other binary clipboard is empty rather than
 decoded as text; every focused-window JPEG is capped at
@@ -225,9 +228,63 @@ screenshot is omitted; Empty or any other non-captured screenshot state aborts
 the request. Empty clipboard content still means no text part. No attachment
 is written to disk, History, or the clipboard. A successful request logs one
 INFO metadata line after collection and one after preparation: attachment
-statuses, byte counts, part count, the attached reasoning variant (or
-`default`), and the exact body size (comparable to the server's content
-length), never text, media bytes, session id, or token.
+statuses, byte counts, part count, Hotwords attached/byte/term counts, the
+attached reasoning variant (or `default`), and the exact body size (comparable
+to the server's content length), never text, hotword terms, media bytes,
+session id, or token.
+
+Hotwords sends only canonical spelling hints from the active dictation mode's
+Vocabulary (`term` values), then the shared Vocabulary (`term` values), and,
+when this capture's existing Words on screen read already found them, that
+capture's screen terms last. Each entry is trimmed, empty entries are skipped,
+and duplicates are removed case-insensitively while keeping the first canonical
+spelling. At most 128 terms and 4 KiB of joined UTF-8 list text are sent; the
+cap stops before a whole term that would exceed it and never splits UTF-8. The
+list is computed and pinned when a shortcut or `hex dictation` capture starts,
+so later settings or mode changes affect only the next capture. On macOS, only
+if Labs › Words on screen already ran for this same capture, its existing
+high-confidence terms join at submission; no new screen read, permission,
+screenshot, or window scrape starts for Hotwords. Linux and Windows have no
+Words on screen reader, so their hotword lists contain only saved active-mode
+and shared Vocabulary terms. The active mode is selected at capture start from
+the existing foreground application context; no browser URL or screen content
+is read just for Hotwords, so website-only mode rules may fall back to an
+application mode or Global. On macOS, Words on screen terms join only when
+that existing reader was enabled for this capture and had already found them
+(for example, the retained local model uses vocabulary); otherwise none join.
+
+Only `Vocabulary.term` entries are sent. "Sounds like" spellings, misheard
+replacements, raw correction pairs, History text (raw or final), mode
+replacements' `matched_phrase` values, personal transformations, caret text,
+and rewrite prompts are never included; learned corrections only count after
+they are already saved as a canonical Vocabulary term. Building a hotword list
+never mutates the saved Vocabulary.
+
+When the switch is off, or when the pinned list has no terms, the request body
+bytes and part count are identical to a request without Hotwords. When on with
+at least one term, the request adds one text part before the audio (after a
+non-empty Clipboard part, if any, and before a Screenshot image, if any) with
+this exact shape:
+
+<TRANSCRIPTION_CONTEXT>
+The following hotwords are canonical spellings of terms that may occur
+in the audio. When a corresponding term is actually spoken, transcribe it
+with the exact spelling below. Never insert a hotword that was not spoken.
+
+<hotwords>
+anomalyco/hex
+labs.console_dictation
+OpenCode
+DeepSeek V4.1 Flash
+</hotwords>
+</TRANSCRIPTION_CONTEXT>
+
+This part is instruction context for the remote transcription model's output
+spelling, not local ASR decoding bias: local models, local vocabulary
+boost/prompt behavior, and output processing are unchanged. Programmatic
+`POST /dictations` captures and History Retry never include hotwords; a
+programmatic capture is audio-only, and Retry sends saved audio only without
+replaying or persisting hotwords.
 
 Console is whole-clip and non-streaming: hotkey live words, Faster live text,
 Stop phrase, and Linux live-typing previews are unavailable; the Live text,
@@ -240,6 +297,11 @@ baseline timing.
 
 Checks: `console_dictation_requires_the_lab_and_preserves_saved_choices_across_toggles`,
 `the_console_card_selects_remote_and_a_local_card_selects_local`,
+`hotwords_context_part_is_exact_and_off_or_empty_keeps_the_body_bytes`,
+`hotkey_hotwords_are_pinned_canonical_only_and_ignore_later_settings`,
+`hotwords_off_ignores_terms_and_programmatic_stays_audio_only`,
+`console_hotwords_toggle_keeps_model_variant_and_is_independent`,
+`console_hotwords_switch_says_whether_it_is_on`,
 `console_dictation_is_locked_by_opencode_processing_and_labs_without_losing_saved_backend`,
 `console_history_retry_is_blocked_with_lab_off_and_restored_with_lab_on`,
 `turning_the_lab_off_cancels_in_flight_console_work`,
@@ -320,17 +382,21 @@ switch, off by default) alongside `remote_transcription.backend`,
 `remote_transcription.console.provider_key`,
 `remote_transcription.console.model_id`,
 `remote_transcription.console.variant`,
-`remote_transcription.include_screenshot`, and
-`remote_transcription.include_clipboard` in the ordinary settings registry.
+`remote_transcription.include_screenshot`,
+`remote_transcription.include_clipboard`, and
+`remote_transcription.include_hotwords` in the ordinary settings registry.
 The backend records which General card is selected and defaults to Local; the
-variant is empty for the model's Default; both context switches default to
-off. Console tokens, device codes, login state, catalog data, and session JSON
+variant is empty for the model's Default; all three context switches default
+to off. `remote_transcription.include_hotwords` is also a boolean CLI/control
+key; turning Labs › OpenCode Console dictation off and on preserves it, and
+the Local backend ignores all three Console context switches. Console tokens, device codes, login state, catalog data, and session JSON
 are deliberately not settings keys or `/control` fields, and there is no CLI
 free-form Console URL or API-key setting.
 
 An organization's `DisableOpenCodeProcessing` or `DisableLabs` lock covers
 Console dictation: `labs.console_dictation` is forced off in memory (while the
-saved switch and `remote_transcription.backend` stay preserved on disk),
+saved switch, `remote_transcription.backend`, provider/model/variant, and all
+context switches stay preserved on disk),
 `hex settings set labs.console_dictation on` and
 `hex settings set remote_transcription.backend console` are refused as
 `managed`, and leaving Console for Local stays allowed.
