@@ -701,6 +701,13 @@ impl DictationWorker {
         let cancel = JobCancel::default();
         let retry = (!matches!(target, TranscriptionTarget::Service))
             .then(|| crate::transcription::remote::RemoteCapture::retry_target_of(remote.as_ref()));
+        // Words on screen already read for this capture join a Console
+        // capture's pinned hotwords at submission. A capture without Hotwords
+        // on, or a programmatic one, ignores them.
+        let remote = remote.map(|mut remote| {
+            remote.extend_screen_terms(&screen_terms);
+            remote
+        });
         let local_inference = remote.is_none();
         let transcript: Box<dyn PendingTranscription> = match remote {
             // Waiting for the capture's attachments and submitting the

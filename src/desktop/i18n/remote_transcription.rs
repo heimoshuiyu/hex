@@ -18,6 +18,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Open verification page", ["Otwórz stronę weryfikacji", "打开验证页面", "確認ページを開く", "Bestätigungsseite öffnen", "Abrir página de verificación", "Відкрити сторінку підтвердження"]),
     ("Include clipboard text with each remote dictation", ["Dołączaj tekst ze schowka do każdego zdalnego dyktowania", "每次远程听写都包含剪贴板文本", "リモート音声入力ごとにクリップボードのテキストを含めます", "Füge bei jedem Remote-Diktat den Text der Zwischenablage hinzu", "Incluye el texto del portapapeles en cada dictado remoto", "Додавайте текст буфера обміну до кожного віддаленого диктування"]),
     ("Clipboard", ["Schowek", "剪贴板", "クリップボード", "Zwischenablage", "Portapapeles", "Буфер обміну"]),
+    ("Hotwords", ["Hasła kluczowe", "热词", "ホットワード", "Schlüsselbegriffe", "Palabras clave", "Ключові слова"]),
+    ("Include canonical Vocabulary hotwords with each remote dictation", ["Dołączaj kanoniczne terminy ze słownictwa do każdego zdalnego dyktowania", "每次远程听写都包含词汇表中的规范热词", "リモート音声入力ごとに語彙の正規用語をホットワードとして含めます", "Füge bei jedem Remote-Diktat kanonische Begriffe aus dem Vokabular hinzu", "Incluye términos canónicos del vocabulario en cada dictado remoto", "Додавайте канонічні терміни зі словника до кожного віддаленого диктування"]),
     ("Include a window screenshot with each remote dictation", ["Dołączaj zrzut okna do każdego zdalnego dyktowania", "每次远程听写都包含窗口截图", "リモート音声入力ごとにウィンドウのスクリーンショットを含めます", "Füge bei jedem Remote-Diktat einen Fenster-Screenshot hinzu", "Incluye una captura de la ventana en cada dictado remoto", "Додавайте знімок вікна до кожного віддаленого диктування"]),
     ("X11, Sway 1.12+ or compatible wlroots, and KDE only; GNOME and unknown desktops are unsupported", ["X11, Sway 1.12+ lub zgodne wlroots i KDE; GNOME i nieznane środowiska nie są obsługiwane", "仅支持 X11、Sway 1.12+ 或兼容 wlroots 和 KDE；GNOME 和未知桌面环境不支持", "X11、Sway 1.12+ または互換 wlroots、KDE にのみ対応します。GNOME と不明なデスクトップには未対応です", "Nur X11, Sway 1.12+ oder kompatibles wlroots und KDE; GNOME und unbekannte Desktops werden nicht unterstützt", "Solo X11, Sway 1.12+ o wlroots compatibles y KDE; GNOME y los escritorios desconocidos no son compatibles", "Лише X11, Sway 1.12+ або сумісні wlroots і KDE; GNOME та невідомі стільниці не підтримуються"]),
     ("Automatic screenshots are unavailable on Windows", ["Automatyczne zrzuty ekranu są niedostępne w systemie Windows", "Windows 不支持自动截图", "Windows では自動スクリーンショットを利用できません", "Automatische Screenshots sind unter Windows nicht verfügbar", "Las capturas automáticas no están disponibles en Windows", "Автоматичні знімки екрана недоступні у Windows"]),
@@ -55,6 +57,11 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
         "Inclure le texte du presse-papiers dans chaque dictée à distance",
     ),
     ("Clipboard", "Presse-papiers"),
+    ("Hotwords", "Mots clés"),
+    (
+        "Include canonical Vocabulary hotwords with each remote dictation",
+        "Inclure les termes canoniques du vocabulaire dans chaque dictée à distance",
+    ),
     (
         "Include a window screenshot with each remote dictation",
         "Inclure une capture de la fenêtre dans chaque dictée à distance",
@@ -113,6 +120,11 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Incluir o texto da área de transferência em cada ditado remoto",
     ),
     ("Clipboard", "Área de transferência"),
+    ("Hotwords", "Palavras-chave"),
+    (
+        "Include canonical Vocabulary hotwords with each remote dictation",
+        "Incluir os termos canônicos do vocabulário em cada ditado remoto",
+    ),
     (
         "Include a window screenshot with each remote dictation",
         "Incluir uma captura da janela em cada ditado remoto",
@@ -171,6 +183,11 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
         "Добавлять текст буфера обмена в каждую удалённую диктовку",
     ),
     ("Clipboard", "Буфер обмена"),
+    ("Hotwords", "Ключевые слова"),
+    (
+        "Include canonical Vocabulary hotwords with each remote dictation",
+        "Добавлять канонические термины словаря в каждую удалённую диктовку",
+    ),
     (
         "Include a window screenshot with each remote dictation",
         "Добавлять снимок окна в каждую удалённую диктовку",
@@ -229,6 +246,11 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Minden távoli diktáláshoz csatolja a vágólapszöveget",
     ),
     ("Clipboard", "Vágólap"),
+    ("Hotwords", "Kulcsszavak"),
+    (
+        "Include canonical Vocabulary hotwords with each remote dictation",
+        "Minden távoli diktáláshoz csatolja a szótár kanonikus kifejezéseit",
+    ),
     (
         "Include a window screenshot with each remote dictation",
         "Minden távoli diktáláshoz csatoljon egy ablak-képernyőképet",
@@ -287,6 +309,11 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
         "Her uzak dikteye pano metnini ekle",
     ),
     ("Clipboard", "Pano"),
+    ("Hotwords", "Anahtar kelimeler"),
+    (
+        "Include canonical Vocabulary hotwords with each remote dictation",
+        "Her uzak dikteye sözlükteki kurallı terimleri ekle",
+    ),
     (
         "Include a window screenshot with each remote dictation",
         "Her uzak dikteye pencere ekran görüntüsü ekle",

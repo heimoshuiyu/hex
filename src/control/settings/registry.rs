@@ -391,6 +391,11 @@ pub(super) const KEYS: &[Key] = &[
         "Allow clipboard text in a Console transcription request (with labs.console_dictation); off by default",
     ),
     key(
+        "remote_transcription.include_hotwords",
+        Kind::Bool,
+        "Allow canonical Vocabulary hotwords in a Console transcription request (with labs.console_dictation); off by default",
+    ),
+    key(
         "vocabulary_boost",
         Kind::Choice(&["off", "light", "normal", "strong"]),
         "How readily transcription swaps heard words for a vocabulary term",

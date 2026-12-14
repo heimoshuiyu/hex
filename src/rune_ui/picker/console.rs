@@ -260,6 +260,21 @@ pub(super) fn card(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             });
         },
     ));
+    card = card.child(controls::toggle_row(
+        p,
+        "remote-include-hotwords",
+        tr("Hotwords"),
+        Some(tr(
+            "Include canonical Vocabulary hotwords with each remote dictation",
+        )),
+        ui.settings.remote_transcription.include_hotwords,
+        |ui| {
+            ui.update(|settings| {
+                settings.remote_transcription.include_hotwords =
+                    !settings.remote_transcription.include_hotwords;
+            });
+        },
+    ));
     if ui.platform.caps.remote_screenshot {
         card = card.child(controls::toggle_row(
             p,

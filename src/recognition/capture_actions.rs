@@ -54,10 +54,13 @@ pub(super) fn handle_hotkey_action(
             // One editor snapshot chooses both narration and the backend. Do
             // not let a later editor change route this capture to Console.
             let narration = crate::screenshots::narration::started();
-            let remote = remote_for_hotkey(
-                narration,
-                crate::transcription::remote::RemoteCapture::start_current,
-            );
+            let hotword_mode = picked_mode.clone();
+            let remote = remote_for_hotkey(narration, || {
+                let hotword_context = context.hotword_context(hotword_mode);
+                crate::transcription::remote::RemoteCapture::start_current_with_context(
+                    &hotword_context,
+                )
+            });
             dictation.set_hotkey_remote(remote.is_some());
             let accepted = start_with_hud(indicator, || dictation.start(action_at));
             if !matches!(accepted, Ok(true)) {

@@ -3233,6 +3233,7 @@ fn a_local_picker_keeps_console_to_a_compact_entry() {
     assert!(rt.find("console-account").is_none());
     assert!(rt.find("console-model-trigger").is_none());
     assert!(rt.find("remote-include-clipboard").is_none());
+    assert!(rt.find("remote-include-hotwords").is_none());
     let shown = texts(&rt);
     assert!(
         !shown
@@ -3279,11 +3280,13 @@ fn console_screenshot_control_follows_platform_capability() {
     let mac = runtime("mac-picker-console", true, PANE_SIZE);
     assert!(mac.find("remote-include-screenshot").is_some());
     assert!(mac.find("screenshot-unsupported").is_none());
+    assert!(mac.find("remote-include-hotwords").is_some());
     let linux = runtime("linux-picker-console", true, PANE_SIZE);
     assert!(linux.find("remote-include-screenshot").is_some());
     assert!(linux.find("screenshot-support").is_some());
     assert!(linux.find("screenshot-unsupported").is_none());
     assert!(linux.find("remote-include-clipboard").is_some());
+    assert!(linux.find("remote-include-hotwords").is_some());
 }
 
 #[test]
@@ -3302,6 +3305,62 @@ fn console_catalog_and_choices_stay_inside_the_general_picker() {
     );
     tap(&mut rt, "remote-include-clipboard");
     assert!(rt.state.settings.remote_transcription.include_clipboard);
+}
+
+#[test]
+fn console_hotwords_toggle_keeps_model_variant_and_is_independent() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    rt.state.settings.remote_transcription.console.variant = "high".into();
+    rt.invalidate();
+    settle(&mut rt);
+    let saved = rt.state.settings.remote_transcription.console.clone();
+    let screenshot = rt.state.settings.remote_transcription.include_screenshot;
+    let clipboard = rt.state.settings.remote_transcription.include_clipboard;
+    assert!(!rt.state.settings.remote_transcription.include_hotwords);
+    assert!(
+        texts(&rt).iter().any(|text| text == "Hotwords"),
+        "the Hotwords switch has its translated title"
+    );
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "Include canonical Vocabulary hotwords with each remote dictation"),
+        "the Hotwords switch explains what it includes"
+    );
+
+    scroll_into_view(&mut rt, "remote-include-hotwords", "model-scroll");
+    tap(&mut rt, "remote-include-hotwords");
+    assert!(rt.state.settings.remote_transcription.include_hotwords);
+    assert_eq!(
+        rt.state.settings.remote_transcription.console, saved,
+        "toggling Hotwords never clears or changes provider, model, or variant"
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.include_screenshot,
+        screenshot
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.include_clipboard,
+        clipboard
+    );
+
+    tap(&mut rt, "remote-include-hotwords");
+    assert!(!rt.state.settings.remote_transcription.include_hotwords);
+    assert_eq!(rt.state.settings.remote_transcription.console, saved);
+}
+
+#[test]
+fn console_hotwords_switch_does_not_depend_on_screenshot_capability() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    rt.state.platform.caps.remote_screenshot = false;
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("remote-include-screenshot").is_none());
+    assert!(rt.find("screenshot-unsupported").is_some());
+    assert!(
+        rt.find("remote-include-hotwords").is_some(),
+        "Hotwords has no image capability and stays available without screenshots"
+    );
 }
 
 #[test]

@@ -254,15 +254,34 @@ pub fn retranscribe(path: &Path, selection: TranscriptionSelection) -> Result<St
 }
 
 /// Retries entry audio on Console with the provider, model, and variant
-/// pinned at capture time. Audio only: the original clipboard text and
-/// screenshot were never stored, so none is replayed. Blocks; call it off
-/// the UI thread.
+/// pinned at capture time. Audio only: the original clipboard text,
+/// screenshot, and hotwords were never stored, so none is replayed. Blocks;
+/// call it off the UI thread.
 pub fn retry_remote(path: &Path, retry: &HistoryRetry) -> Result<String, String> {
     if !crate::labs::console_dictation() {
         return Err(
             "Turn on Labs › OpenCode Console dictation to retry this recording.".to_string(),
         );
     }
+    let file = fs::File::open(path).map_err(|_| "The recording is gone.".to_string())?;
+    let clip = AudioClip::decode_wav(BufReader::new(file)).map_err(|error| match error {
+        AudioError::Invalid | AudioError::Unsupported => "The recording could not be read.",
+        AudioError::ResourceExhausted => "The recording is too long.",
+    })?;
+    let request = console_retry_request(retry, clip.samples)?;
+    let console = console::shared()?;
+    let mut worker = RemoteWorker::start(console)?;
+    let result = worker
+        .submit(request)?
+        .wait()
+        .map(|transcribed| transcribed.text.trim().to_string());
+    worker.shutdown();
+    result
+}
+
+/// The audio-only Console request a History Retry sends: pinned provider,
+/// model, and variant, and none of the capture's optional context.
+fn console_retry_request(retry: &HistoryRetry, samples: Vec<f32>) -> Result<RemoteRequest, String> {
     let provider = retry
         .provider
         .as_deref()
@@ -273,12 +292,7 @@ pub fn retry_remote(path: &Path, retry: &HistoryRetry) -> Result<String, String>
         .as_deref()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "Choose a Console model before dictating.".to_string())?;
-    let file = fs::File::open(path).map_err(|_| "The recording is gone.".to_string())?;
-    let clip = AudioClip::decode_wav(BufReader::new(file)).map_err(|error| match error {
-        AudioError::Invalid | AudioError::Unsupported => "The recording could not be read.",
-        AudioError::ResourceExhausted => "The recording is too long.",
-    })?;
-    let request = RemoteRequest {
+    Ok(RemoteRequest {
         model: RemoteModel {
             provider_key: provider.to_owned(),
             model_id: model.to_owned(),
@@ -290,18 +304,11 @@ pub fn retry_remote(path: &Path, retry: &HistoryRetry) -> Result<String, String>
             let variant = variant.trim();
             !variant.is_empty() && !variant.eq_ignore_ascii_case("default")
         }),
-        samples: clip.samples,
+        samples,
         clipboard: None,
+        hotwords: None,
         image: None,
-    };
-    let console = console::shared()?;
-    let mut worker = RemoteWorker::start(console)?;
-    let result = worker
-        .submit(request)?
-        .wait()
-        .map(|transcribed| transcribed.text.trim().to_string());
-    worker.shutdown();
-    result
+    })
 }
 
 fn describe(error: TranscriptionServiceError) -> String {
@@ -430,6 +437,26 @@ mod tests {
             answered.expect("Transcribe again never answered").is_err(),
             "a missing model cannot transcribe"
         );
+    }
+
+    #[test]
+    fn console_retry_request_is_audio_only_without_context_or_hotwords() {
+        let request = console_retry_request(
+            &HistoryRetry::console("opencode", "audio-model", Some("high")),
+            vec![0.0],
+        )
+        .unwrap();
+        assert!(request.clipboard.is_none());
+        assert!(request.hotwords.is_none());
+        assert!(request.image.is_none());
+        assert_eq!(request.variant.as_deref(), Some("high"));
+
+        let missing =
+            match console_retry_request(&HistoryRetry::console("", "audio-model", None), vec![]) {
+                Ok(_) => panic!("a retry without a provider must fail"),
+                Err(error) => error,
+            };
+        assert_eq!(missing, "Choose a Console model before dictating.");
     }
 
     #[test]
