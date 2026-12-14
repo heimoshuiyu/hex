@@ -159,6 +159,7 @@ pub struct WindowsDictationConfig {
     pub dictations: DictationQueue,
     pub remote_enabled: bool,
     pub remote_transcription: crate::app_settings::RemoteTranscriptionSettings,
+    pub hotword_sources: crate::transcription::hotwords::HotwordSources,
 }
 
 /// A request from outside the keyboard hook, from the tray or a `hex`
@@ -228,6 +229,9 @@ impl WindowsDictationConfig {
             dictations: DictationQueue::default(),
             remote_enabled: crate::app_settings::remote_transcription_enabled(settings),
             remote_transcription: settings.remote_transcription.clone(),
+            hotword_sources: crate::transcription::hotwords::HotwordSources::from_settings(
+                settings,
+            ),
         }
     }
 }
@@ -270,10 +274,12 @@ pub fn run(
         dictations,
         remote_enabled,
         remote_transcription,
+        hotword_sources,
         ..
     } = config;
     let mut remote_enabled = remote_enabled;
     let mut remote_transcription = remote_transcription;
+    let mut hotword_sources = hotword_sources;
     // Read by the output worker at each paste, so a change applies in place.
     let paste_with_shift = Arc::new(AtomicBool::new(paste_with_shift));
     let _indicator_guard = IndicatorGuard(indicator.clone());
@@ -443,6 +449,7 @@ pub fn run(
             let next_config = WindowsDictationConfig::from_settings(&next);
             remote_enabled = next_config.remote_enabled;
             remote_transcription = next_config.remote_transcription.clone();
+            hotword_sources = next_config.hotword_sources.clone();
             paste_with_shift.store(next_config.paste_with_shift, Ordering::Relaxed);
             let next_shortcuts = Shortcuts::from_config(&next_config);
             if next_shortcuts != shortcuts {
@@ -774,10 +781,20 @@ pub fn run(
                     if deliberate {
                         hotkey.command_capture(Some(flavour));
                     }
-                    let remote = crate::transcription::remote::RemoteCapture::start_selected(
-                        remote_enabled,
-                        &remote_transcription,
-                    );
+                    let remote = if remote_enabled && remote_transcription.include_hotwords {
+                        let context = crate::windows::context::hotword_context();
+                        crate::transcription::remote::RemoteCapture::start_hotkey_with_context(
+                            remote_enabled,
+                            &remote_transcription,
+                            &hotword_sources,
+                            &context,
+                        )
+                    } else {
+                        crate::transcription::remote::RemoteCapture::start_selected(
+                            remote_enabled,
+                            &remote_transcription,
+                        )
+                    };
                     if audio_ready && !input.is_recovering() && !input.is_stalled() {
                         capture.start_hotkey_at(
                             occurred_at,

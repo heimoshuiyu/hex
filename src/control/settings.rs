@@ -792,6 +792,33 @@ mod tests {
     }
 
     #[test]
+    fn hotwords_context_setting_is_a_boolean_control_key() {
+        let settings = AppSettings::default();
+        assert!(!settings.remote_transcription.include_hotwords);
+        let change = apply(
+            &settings,
+            "remote_transcription.include_hotwords",
+            "true",
+            &rules(),
+        )
+        .unwrap();
+        assert!(change.settings.remote_transcription.include_hotwords);
+        let change = apply(
+            &change.settings,
+            "remote_transcription.include_hotwords",
+            "false",
+            &rules(),
+        )
+        .unwrap();
+        assert!(!change.settings.remote_transcription.include_hotwords);
+        let key = keys()
+            .find(|key| key.key == "remote_transcription.include_hotwords")
+            .expect("hotwords context key");
+        assert!(matches!(key.kind, Kind::Bool));
+        assert!(key.about.contains("(with labs.console_dictation)"));
+    }
+
+    #[test]
     fn a_labs_switch_for_another_os_is_refused() {
         let refused = unavailable_under("labs.notch_indicator", crate::policy::Policy::default())
             .map(|error| error.code);

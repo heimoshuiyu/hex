@@ -228,6 +228,32 @@ pub(crate) fn begin_capture(read_page: bool) -> PendingContext {
     }
 }
 
+/// The focused application for choosing a capture's active mode vocabulary
+/// at the shortcut press, without an Accessibility page read or any Words on
+/// screen reader. Linux has no Words on screen support, so screen terms stay
+/// empty.
+pub(crate) fn hotword_context() -> ContextSnapshot {
+    let window = if crate::linux::session::LinuxSession::detect().is_wayland() {
+        wayland_focused_window()
+    } else {
+        x11_focused_window()
+    };
+    let Some(window) = window else {
+        return ContextSnapshot::default();
+    };
+    let application = window
+        .app_id
+        .as_deref()
+        .and_then(crate::application_catalog::desktop_application_name)
+        .or_else(|| window.pid.and_then(process_name))
+        .or_else(|| window.app_id.as_deref().map(str::to_lowercase));
+    ContextSnapshot {
+        application,
+        window_title: window.title,
+        ..Default::default()
+    }
+}
+
 fn x11_focused_window() -> Option<FocusedWindow> {
     let (connection, screen) = x11rb::connect(None).ok()?;
     let root = connection.setup().roots.get(screen)?.root;

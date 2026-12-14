@@ -816,6 +816,11 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   request instead of sending audio without the requested image. X11's and
   Sway's backend budgets are 1.2 seconds and KDE's is 1.5 seconds, each below
   the shared cap.
+- General's OpenCode Console card also has a separate, default-off
+  **Hotwords** switch. It sends only canonical Vocabulary terms pinned at
+  capture start from the active mode and shared Vocabulary; Linux has no
+  Words on screen reader, so no screen terms join. It does not change Local
+  dictation, programmatic `/dictations`, or History Retry.
 - KDE Plasma 6.7 authorizes that KWin method only for desktop entries that
   declare `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`.
   Packaged launchers and the direct installer's
