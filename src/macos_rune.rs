@@ -67,6 +67,7 @@ pub(crate) mod status_item;
 mod wake;
 
 use activation::{observe_activation, reopen_on_activation};
+use clipboard::spawn_clipboard_copy;
 use launch::{
     LaunchWindow, at_launch, launched_as_login_item, observe_launch, remember,
     take_ignored_launch_activation,
@@ -877,15 +878,6 @@ fn window_visible() -> bool {
     WINDOW.get().is_some_and(rune::AppHandle::is_visible)
 }
 
-/// Whether a Console session is saved locally. Reads the session store only:
-/// no token refresh and no network request.
-pub(crate) fn console_signed_in() -> bool {
-    crate::console::shared()
-        .ok()
-        .and_then(|console| console.session_info())
-        .is_some()
-}
-
 /// Opens the window at `destination`, in front of the app that was active.
 fn show(window: &rune::AppHandle<Ui>, destination: Destination) {
     window.update(move |ui, tx| crate::rune_ui::show(ui, destination, tx));
@@ -943,8 +935,6 @@ fn bring_forward(window: &rune::AppHandle<Ui>) {
         let _ = runtime.send(Request::ReloadSettings);
     }
 }
-
-use clipboard::spawn_clipboard_copy;
 
 impl Pump {
     fn pace(&self, indicator: &DictationIndicatorUi) -> PumpPace {
@@ -1067,6 +1057,10 @@ impl Pump {
             crate::macos_rune::status_item::update_pause();
             if let Some(published) = &self.last_published {
                 crate::macos_rune::status_item::update_annotate(&published.settings);
+                // Signing in or out and the Console card's model change the
+                // saved settings without the local model menu, so the row
+                // follows the file while the menu is open.
+                crate::macos_rune::status_item::update_console(&published.settings);
             }
             self.open_menu_at = now + MEETING_MENU_REFRESH;
         }
@@ -1119,15 +1113,15 @@ impl Pump {
             }
             // Signing in and picking a Console model happen on General's
             // Console card; switching to an empty one would only fail the
-            // next dictation.
+            // next dictation. Ignore while the Lab is off without touching Console.
             StatusItemAction::SelectConsoleModel => {
-                let ready = self.runtime.published().is_some_and(|published| {
-                    crate::desktop::tray_menu::console_menu_ready(
-                        &published.settings,
-                        console_signed_in(),
-                    )
-                });
-                if ready {
+                let Some(published) = self.runtime.published() else {
+                    return;
+                };
+                if !crate::app_settings::console_dictation_available(&published.settings) {
+                    return;
+                }
+                if crate::macos_rune::status_item::console_menu_ready(&published.settings) {
                     if let Err(error) = self.runtime.send(Request::SelectConsoleModel) {
                         tracing::warn!(%error, "could not select OpenCode Console");
                     }

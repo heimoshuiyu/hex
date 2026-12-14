@@ -1039,13 +1039,7 @@ impl LinuxDesktopHost {
             .listener
             .take_if(|listener| listener.worker.is_finished())
         {
-            match listener.finish() {
-                Ok(()) => self.status = ListenerStatus::Disabled,
-                Err(error) => {
-                    self.status = ListenerStatus::CouldNotEnable;
-                    self.error = Some(error);
-                }
-            }
+            self.finish_stopped_listener(listener);
         }
 
         // A check canceled while waiting (a switch or an explicit cancel)
@@ -1147,14 +1141,11 @@ impl LinuxDesktopHost {
             self.supersede_automatic();
         }
         let was_valid = self.settings_valid;
+        let was_remote = crate::app_settings::remote_transcription_enabled(&self.settings);
         self.settings = settings;
         self.settings_valid = true;
         self.apply_output_settings();
-        if let Some(listener) = &self.listener {
-            listener.update(ListenerUpdate::Settings(Box::new(self.settings.clone())));
-        } else if self.listen_when_ready && !was_valid {
-            self.start();
-        }
+        self.reconcile_adopted_listener(was_valid, was_remote);
     }
 
     fn capturing_hotkey(&self) -> bool {

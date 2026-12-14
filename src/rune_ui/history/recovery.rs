@@ -151,6 +151,9 @@ pub(super) fn start(ui: &mut Ui, id: u64) {
     if !entry.has_recording() || !(retry.is_local() || retry.is_console()) {
         return;
     }
+    if retry.is_console() && !crate::app_settings::console_dictation_available(&ui.settings) {
+        return;
+    }
     let retry = if retry.is_console() {
         match resolve_console(ui, &retry) {
             Ok(retry) => retry,
@@ -307,6 +310,12 @@ pub(super) fn section(ui: &Ui, p: Paint, id: u64, entry: &HistoryEntry) -> El {
             .retry
             .as_ref()
             .is_some_and(|retry| retry.id == id);
+    let is_console = recovery
+        .retry
+        .as_ref()
+        .is_some_and(HistoryRetry::is_console);
+    let console_available =
+        !is_console || crate::app_settings::console_dictation_available(&ui.settings);
     let can_retry = entry.has_recording()
         && recovery
             .retry
@@ -322,22 +331,21 @@ pub(super) fn section(ui: &Ui, p: Paint, id: u64, entry: &HistoryEntry) -> El {
             "history-retry",
             &label,
             ButtonKind::Secondary,
-            !any_running,
+            !any_running && console_available,
             move |ui: &mut Ui, _| start(ui, id),
         ));
-        if recovery
-            .retry
-            .as_ref()
-            .is_some_and(HistoryRetry::is_console)
-        {
+        if is_console {
+            let note = if console_available {
+                tr("Retry uses the saved audio only. The clipboard and screenshot weren't saved.")
+            } else {
+                tr("Turn on Labs › OpenCode Console dictation to retry this recording.")
+            };
             section = section.child(
-                text(tr(
-                    "Retry uses the saved audio only. The clipboard and screenshot weren't saved.",
-                ))
-                .key("recovery-note")
-                .font(DESCRIPTION)
-                .color(p.muted())
-                .wrap(),
+                text(note)
+                    .key("recovery-note")
+                    .font(DESCRIPTION)
+                    .color(p.muted())
+                    .wrap(),
             );
         }
     }
@@ -351,7 +359,7 @@ pub(super) fn section(ui: &Ui, p: Paint, id: u64, entry: &HistoryEntry) -> El {
         match result {
             Err(error) => {
                 section = section.child(
-                    text(tr_fill("Could not retry: {}", error))
+                    text(tr_fill("Could not retry: {}", tr(error)))
                         .key("recovery-retry-error")
                         .font(DESCRIPTION)
                         .color(p.muted())

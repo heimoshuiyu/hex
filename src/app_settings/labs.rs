@@ -475,6 +475,10 @@ pub struct LabsSettings {
     /// codes, for every model; each model reads the ones it supports, and
     /// none of them leaves Auto as it was.
     pub auto_languages: Vec<String>,
+    /// General's speech model picker offers an OpenCode Console card, and
+    /// listener dictations may use the signed-in Console model (every OS;
+    /// Labs › OpenCode Console dictation).
+    pub console_dictation: bool,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -817,6 +821,7 @@ impl Default for LabsSettings {
             new_settings_window_agents_done: false,
             translate: false,
             auto_languages: Vec::new(),
+            console_dictation: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

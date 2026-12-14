@@ -1335,6 +1335,19 @@
       ],
       "summary": "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
       "title": "Leave dictation out of meetings"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "console-dictation",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model",
+      "title": "OpenCode Console dictation"
     }
   ]
 }

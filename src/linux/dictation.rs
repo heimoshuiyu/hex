@@ -1,8 +1,8 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1269,6 +1269,7 @@ pub(crate) fn run(
                 if discard_pending {
                     start_pending = false;
                     pending_pressed = None;
+                    recording_remote = None;
                     if let Some(rel) = pending_release.take() {
                         latest.end_finish();
                         if let Some(print) = rel.print {
@@ -1322,12 +1323,18 @@ pub(crate) fn run(
                                     recording_flavour,
                                     recording_by_shortcut,
                                     reads_page,
+                                    &mut recording_remote,
                                     id,
                                     JobCancel::default(),
                                     &latest,
                                 )?
                             }
-                            None => Salvaged::Nothing,
+                            None => {
+                                // No audio worth keeping: drop the pinned
+                                // Console choice with the capture.
+                                recording_remote = None;
+                                Salvaged::Nothing
+                            }
                         };
                         if salvaged == Salvaged::Nothing {
                             capture.cancel();
@@ -1888,6 +1895,7 @@ mod tests {
                 crate::dictation::DictationFlavour::Normal,
                 true,
                 false,
+                &mut None,
                 0,
                 JobCancel::default(),
                 &LatestJob::default(),
@@ -1917,6 +1925,125 @@ mod tests {
         assert_eq!(salvage(&mut silent, through), Salvaged::Nothing);
         assert!(queued.try_recv().is_err());
         assert_eq!(pending, 1);
+        drop(events);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_microphone_lost_console_hold_keeps_the_pinned_remote_and_never_starts_local_inference() {
+        use crate::app_settings::{ConsoleTranscriptionSettings, RemoteTranscriptionSettings};
+        use crate::transcription::remote::{CaptureOrigin, RemoteCapture};
+
+        let (engine, commands) = TranscriptionEngine::for_test();
+        let (mut events, path) = event_log();
+        let (jobs, queued) = mpsc::sync_channel(2);
+        let mut pending = 0;
+        let settings = RemoteTranscriptionSettings {
+            console: ConsoleTranscriptionSettings {
+                provider_key: "opencode".into(),
+                model_id: "audio-model".into(),
+                variant: "high".into(),
+            },
+            ..RemoteTranscriptionSettings::default()
+        };
+        let mut remote = Some(
+            RemoteCapture::start_for(CaptureOrigin::Hotkey, true, &settings).expect("Console pin"),
+        );
+
+        let mut capture = DictationCapture::new(16_000);
+        let start = capture_time();
+        start_capture(&mut capture, start, PRE_ROLL, || {});
+        let mut through = start;
+        for _ in 0..20 {
+            through = through + Duration::from_millis(100);
+            let tone = (0..1_600)
+                .map(|index| 0.1 * (index as f32 * 0.05).sin())
+                .collect::<Vec<_>>();
+            capture.ingest(&tone, through);
+            capture.become_intentional(through);
+        }
+        assert!(
+            commands.try_recv().is_err(),
+            "Console capture opened no local stream"
+        );
+
+        assert_eq!(
+            salvage_capture(
+                &mut capture,
+                through,
+                &engine,
+                &jobs,
+                &mut events,
+                &mut pending,
+                crate::dictation::DictationFlavour::Normal,
+                true,
+                false,
+                &mut remote,
+                0,
+                JobCancel::default(),
+                &LatestJob::default(),
+            )
+            .unwrap(),
+            Salvaged::Job
+        );
+        assert!(remote.is_none(), "the Console pin is consumed and cleared");
+        assert!(
+            commands.try_iter().next().is_none(),
+            "Console salvage must not enqueue or start local inference"
+        );
+        let Ok(OutputJob::Dictation(job)) = queued.try_recv() else {
+            panic!("a salvaged Console job");
+        };
+        assert!(matches!(&job.transcript, JobTranscript::Remote { .. }));
+        assert_eq!(
+            job.retry,
+            Some(crate::history::HistoryRetry::console(
+                "opencode",
+                "audio-model",
+                Some("high")
+            ))
+        );
+        assert!(job.salvaged);
+        assert!(
+            job.recording.is_some(),
+            "the salvage keeps its recovery audio for failure/cancel"
+        );
+        assert_eq!(job.audio_ms, 2_000);
+
+        // A silent Console salvage clears the pin and enqueues nothing.
+        let mut silent = DictationCapture::new(16_000);
+        let mut silent_remote = Some(
+            RemoteCapture::start_for(CaptureOrigin::Hotkey, true, &settings).expect("Console pin"),
+        );
+        start_capture(&mut silent, start, PRE_ROLL, || {});
+        let through = start + Duration::from_secs(2);
+        silent.ingest(&[0.0; 32_000], through);
+        silent.become_intentional(through);
+        assert_eq!(
+            salvage_capture(
+                &mut silent,
+                through,
+                &engine,
+                &jobs,
+                &mut events,
+                &mut pending,
+                crate::dictation::DictationFlavour::Normal,
+                true,
+                false,
+                &mut silent_remote,
+                1,
+                JobCancel::default(),
+                &LatestJob::default(),
+            )
+            .unwrap(),
+            Salvaged::Nothing
+        );
+        assert!(
+            silent_remote.is_none(),
+            "a silent Console loss clears the pin"
+        );
+        assert!(queued.try_recv().is_err());
+        assert!(commands.try_iter().next().is_none());
         drop(events);
         let _ = std::fs::remove_file(path);
     }
@@ -2113,6 +2240,7 @@ mod tests {
             &mut None,
             None,
             Default::default(),
+            None,
             true,
             &JobCancel::default(),
         );

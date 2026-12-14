@@ -145,10 +145,17 @@ pub(super) fn salvage_capture(
     flavour: crate::dictation::DictationFlavour,
     by_shortcut: bool,
     reads_page: bool,
+    remote: &mut Option<crate::transcription::remote::RemoteCapture>,
     id: u64,
     cancel: JobCancel,
     latest: &LatestJob,
 ) -> Result<Salvaged> {
+    // The capture's pinned backend is consumed by this salvage exactly once:
+    // a Console capture keeps its remote request and retry target, and never
+    // falls back to local inference; local captures have no pin.
+    let remote = remote.take();
+    let remote_requested = remote.is_some();
+    let retry = Some(crate::transcription::remote::RemoteCapture::retry_target_of(remote.as_ref()));
     let clip = match capture.finish_with_tail(through, Duration::ZERO) {
         Finish::Transcribe(clip) if !clip.is_near_silent() => clip,
         _ => return Ok(Salvaged::Nothing),
@@ -156,7 +163,7 @@ pub(super) fn salvage_capture(
     let job = ClipJob {
         id,
         cancel,
-        retry: Some(crate::history::HistoryRetry::local()),
+        retry,
         print: None,
         flavour,
         by_shortcut,
@@ -164,7 +171,7 @@ pub(super) fn salvage_capture(
         context: crate::linux::context::begin_capture(!flavour.raw() && reads_page),
         stop_phrase: None,
         salvaged: true,
-        remote: None,
+        remote,
     };
     match queue_clip(clip, job, engine, jobs, pending, Some(latest), true)? {
         Queued::Job => {
@@ -172,7 +179,14 @@ pub(super) fn salvage_capture(
             Ok(Salvaged::Job)
         }
         Queued::Full => {
-            fail(events, "dictation queue is full")?;
+            fail(
+                events,
+                if remote_requested {
+                    crate::transcription::remote::failure("dictation queue is full")
+                } else {
+                    "dictation queue is full".into()
+                },
+            )?;
             Ok(Salvaged::Rejected)
         }
     }

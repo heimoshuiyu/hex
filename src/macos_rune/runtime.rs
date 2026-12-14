@@ -298,13 +298,27 @@ impl Runtime {
             Request::SelectInstalledModel(model) => {
                 self.reload_settings();
                 self.manual_choice();
-                // A local model chosen from the menu bar selects Local first,
-                // and never starts local work if that save fails.
-                if self.save_backend(RemoteTranscriptionBackend::Local) {
-                    self.start_preparation(self.settings.transcription_for_model(model), true);
+                // A local model chosen from the menu bar while Console is
+                // active selects Local first, and never starts local work if
+                // that save fails. While the Lab is off, leave a saved Console
+                // backend untouched.
+                if crate::app_settings::remote_transcription_enabled(&self.settings)
+                    && !self.save_backend(RemoteTranscriptionBackend::Local)
+                {
+                    return;
                 }
+                self.start_preparation(self.settings.transcription_for_model(model), true);
             }
             Request::SelectConsoleModel => {
+                self.reload_settings();
+                if !crate::app_settings::console_dictation_available(&self.settings) {
+                    return;
+                }
+                // Console runs no local model: an in-flight local preparation
+                // is cancelled here instead of leaving the menu saying
+                // "Preparing…" for work nothing will use.
+                self.manual_choice();
+                self.preparation.cancel();
                 self.save_backend(RemoteTranscriptionBackend::Console);
             }
             Request::UseInstalledSelection(selection) => {
@@ -405,6 +419,9 @@ impl Runtime {
             }
         };
         if settings.remote_transcription.backend == backend {
+            // The source already chosen is no longer in error: a failed save
+            // of another one must not outlive this successful choice.
+            self.preparation.set_error(None);
             return true;
         }
         let base = settings.clone();
@@ -412,6 +429,7 @@ impl Runtime {
         match base.update(&settings) {
             Ok(saved) => {
                 self.settings = saved;
+                self.preparation.set_error(None);
                 true
             }
             Err(error) => {

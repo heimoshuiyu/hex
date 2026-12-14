@@ -382,6 +382,9 @@ impl Feature {
                 "In Toggle mode, the press that stops a dictation keeps the audio up to that press and starts transcribing at once, instead of listening a moment longer (up to 0.6 s while speech continues) for a last word. Text can appear sooner, but a press made while still speaking cuts off the end. Holding the shortcut under Tap or hold, Hold mode, the stop phrase, and meetings are unchanged (macOS)"
             }
             Self::Translate => "Translate your speech into another language.",
+            Self::ConsoleDictation => {
+                "Add OpenCode Console as a speech model source in General's picker (every OS). Turning it off returns dictation to your local model without erasing your saved Console choice or sign-in; turning it back on restores it"
+            },
         }
     }
 }

@@ -311,6 +311,45 @@ mod tests {
         assert_eq!(labs.labs_lock(feature), Some(Lock::Labs));
     }
 
+    #[test]
+    fn console_dictation_is_locked_by_opencode_processing_and_labs_without_losing_saved_backend() {
+        use crate::app_settings::RemoteTranscriptionBackend;
+        let feature = crate::labs::Feature::ConsoleDictation;
+        assert_eq!(Policy::default().labs_lock(feature), None);
+        for lock in [Lock::OpenCodeProcessing, Lock::Labs] {
+            let policy = Policy::default().with(lock);
+            assert_eq!(policy.labs_lock(feature), Some(lock));
+            assert_eq!(policy.setting_lock("labs.console_dictation"), Some(lock));
+
+            let mut saved = AppSettings::default();
+            saved.labs.console_dictation = true;
+            saved.remote_transcription.backend = RemoteTranscriptionBackend::Console;
+            saved.remote_transcription.console.provider_key = "opencode".into();
+            saved.remote_transcription.console.model_id = "gemini-4-hydrogen".into();
+
+            let mut loaded = saved.clone();
+            policy.enforce(&mut loaded);
+            assert!(!loaded.labs.console_dictation, "{lock:?} holds the lab off");
+            assert!(
+                !crate::app_settings::remote_transcription_enabled(&loaded),
+                "{lock:?} projects Console dictation back to Local"
+            );
+
+            let mut written = loaded.clone();
+            policy.keep_saved(&mut written, &saved);
+            assert!(written.labs.console_dictation, "{lock:?} keeps saved lab");
+            assert_eq!(
+                written.remote_transcription.backend,
+                RemoteTranscriptionBackend::Console,
+                "{lock:?} keeps saved backend"
+            );
+            assert_eq!(
+                written.remote_transcription.console,
+                saved.remote_transcription.console
+            );
+        }
+    }
+
     /// No Meetings-group lab may escape DisableMeetings: every one reports
     /// `Lock::Meetings` from `labs_lock` and `setting_lock` (including companion
     /// keys), is forced off by `enforce`, and is preserved by `keep_saved`.

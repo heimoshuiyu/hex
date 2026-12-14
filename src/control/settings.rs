@@ -64,6 +64,19 @@ fn managed(name: &str, lock: crate::policy::Lock) -> ControlError {
     )
 }
 
+/// The managed lock refusing this speech source, if any: Console dictation
+/// needs OpenCode processing and lives in Labs, so either lock refuses
+/// choosing Console while leaving Console for Local stays allowed.
+fn console_backend_locked(
+    backend: crate::app_settings::RemoteTranscriptionBackend,
+    policy: crate::policy::Policy,
+) -> Option<crate::policy::Lock> {
+    if backend != crate::app_settings::RemoteTranscriptionBackend::Console {
+        return None;
+    }
+    policy.labs_lock(crate::labs::Feature::ConsoleDictation)
+}
+
 /// Every key, in registry order.
 fn keys() -> impl Iterator<Item = &'static Key> {
     KEYS.iter().chain(CAPTURE_KEYS)
@@ -329,6 +342,16 @@ pub fn apply(
                     .locks(crate::policy::Lock::OpenCodeProcessing) =>
         {
             return Err(managed(name, crate::policy::Lock::OpenCodeProcessing));
+        }
+        // Console dictation sends the recording to OpenCode and lives in Labs,
+        // so either lock refuses choosing Console; leaving it for Local never asks.
+        "remote_transcription.backend" => {
+            if let Some(lock) = console_backend_locked(
+                candidate.remote_transcription.backend,
+                crate::policy::Policy::current(),
+            ) {
+                return Err(managed(name, lock));
+            }
         }
         "double_tap_lock" if !candidate.double_tap_lock => candidate.double_tap_only = false,
         "double_tap_only" if candidate.double_tap_only => {
@@ -735,6 +758,37 @@ mod tests {
             Some("managed")
         );
         assert!(unavailable_under("labs.live_text", Policy::default()).is_none());
+    }
+
+    /// Console dictation uploads to OpenCode and lives in Labs, so either
+    /// DisableOpenCodeProcessing or DisableLabs refuses Console while Local
+    /// stays choosable.
+    #[test]
+    fn a_managed_open_code_lock_refuses_the_console_speech_source() {
+        use crate::app_settings::RemoteTranscriptionBackend;
+        use crate::policy::{Lock, Policy};
+        let opencode = Policy::default().with(Lock::OpenCodeProcessing);
+        assert_eq!(
+            console_backend_locked(RemoteTranscriptionBackend::Console, opencode),
+            Some(Lock::OpenCodeProcessing)
+        );
+        assert_eq!(
+            console_backend_locked(RemoteTranscriptionBackend::Local, opencode),
+            None
+        );
+        let labs = Policy::default().with(Lock::Labs);
+        assert_eq!(
+            console_backend_locked(RemoteTranscriptionBackend::Console, labs),
+            Some(Lock::Labs)
+        );
+        assert_eq!(
+            console_backend_locked(RemoteTranscriptionBackend::Local, labs),
+            None
+        );
+        assert_eq!(
+            console_backend_locked(RemoteTranscriptionBackend::Console, Policy::default()),
+            None
+        );
     }
 
     #[test]

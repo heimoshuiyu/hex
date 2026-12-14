@@ -716,7 +716,7 @@ fn launch(
     busy: Busy,
     work: impl FnOnce(crate::console::Console, u64, Sender<Event>) + Send + 'static,
 ) {
-    if !ui.live() {
+    if !ui.live() || !crate::app_settings::console_dictation_available(&ui.settings) {
         return;
     }
     let state = &mut ui.picker.console;
@@ -755,11 +755,45 @@ fn cancel_operation(ui: &mut Ui) {
     state.device = None;
 }
 
-pub(super) fn deactivate(ui: &mut Ui) {
+pub(in crate::rune_ui) fn deactivate(ui: &mut Ui) {
     cancel_operation(ui);
 }
 
+/// What the selected Console card must read now. `None` once the card is
+/// settled, so a signed-in card with its catalog, or a signed-out one
+/// waiting for the person, schedules no further frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Due {
+    /// Read the session before sign-in is known.
+    Session,
+    /// Read the catalog of a signed-in card.
+    Catalog,
+}
+
+fn due(state: &State) -> Option<Due> {
+    if state.busy.is_some() || state.events.is_some() {
+        return None;
+    }
+    match state.auth {
+        AuthState::Unknown => Some(Due::Session),
+        AuthState::SignedIn if !state.models_loaded => Some(Due::Catalog),
+        AuthState::SignedIn | AuthState::SignedOut => None,
+    }
+}
+
 pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
+    if !crate::app_settings::remote_transcription_enabled(&ui.settings) {
+        let state = &ui.picker.console;
+        if state.busy.is_some()
+            || state.events.is_some()
+            || state.device.is_some()
+            || state.cancel_login.is_some()
+        {
+            deactivate(ui);
+            return true;
+        }
+        return false;
+    }
     let mut changed = false;
     loop {
         let event = {
@@ -941,20 +975,25 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
 
     // Only the selected speech source reads Console's session and catalog.
     // Browsing Compare under Local starts nothing: the inactive card offers
-    // Use and nothing that needs an account.
-    let showing = ui.live() && crate::app_settings::remote_transcription_enabled(&ui.settings);
-    if showing && ui.picker.console.busy.is_none() && ui.picker.console.events.is_none() {
-        match &ui.picker.console.auth {
-            AuthState::Unknown => launch(ui, Busy::Status, |console, generation, sender| {
-                let _ = sender.send(Event::Status {
-                    generation,
-                    result: Ok(console.session_info()),
+    // Use and nothing that needs an account. A settled card reports no
+    // change, so the pane stops asking for frames of its own.
+    if ui.live() && crate::app_settings::remote_transcription_enabled(&ui.settings) {
+        match due(&ui.picker.console) {
+            Some(Due::Session) => {
+                launch(ui, Busy::Status, |console, generation, sender| {
+                    let _ = sender.send(Event::Status {
+                        generation,
+                        result: Ok(console.session_info()),
+                    });
                 });
-            }),
-            AuthState::SignedIn if !ui.picker.console.models_loaded => load_models(ui),
-            _ => {}
+                changed = true;
+            }
+            Some(Due::Catalog) => {
+                load_models(ui);
+                changed = true;
+            }
+            None => {}
         }
-        changed = true;
     }
     if ui.picker.console.busy.is_some() {
         tx.wake_after(Duration::from_millis(250));
@@ -970,6 +1009,7 @@ fn finish_operation(ui: &mut Ui) {
 }
 
 pub(in crate::rune_ui) fn fixture_device(ui: &mut Ui) {
+    ui.settings.labs.console_dictation = true;
     ui.settings.remote_transcription.backend = RemoteTranscriptionBackend::Console;
     ui.picker.console.auth = AuthState::SignedOut;
     ui.picker.console.device = Some(crate::console::fixture_device_authorization());
@@ -1054,6 +1094,7 @@ mod tests {
         screenshot: bool,
     ) -> Ui {
         let mut settings = crate::app_settings::AppSettings::default();
+        settings.labs.console_dictation = true;
         settings.remote_transcription.backend = RemoteTranscriptionBackend::Console;
         settings.remote_transcription.console = saved;
         settings.remote_transcription.include_screenshot = screenshot;
@@ -1107,6 +1148,50 @@ mod tests {
             model_id: model.into(),
             variant: variant.into(),
         }
+    }
+
+    /// A settled card starts nothing, so its frame only redraws when
+    /// something else changed. Reporting a change here asked for a new frame
+    /// every 250 ms for as long as the pane stayed open.
+    #[test]
+    fn a_settled_console_card_starts_nothing() {
+        let mut ui = console_ui(saved("opencode", "audio-vision", "high"), false);
+        ui.picker.console.auth = AuthState::Unknown;
+        assert_eq!(due(&ui.picker.console), Some(Due::Session));
+        ui.picker.console.auth = AuthState::SignedIn;
+        assert_eq!(due(&ui.picker.console), Some(Due::Catalog));
+
+        feed_catalog(&mut ui, vec![model("opencode", "audio-vision", true)]);
+        assert_eq!(due(&ui.picker.console), None, "the catalog is here");
+        assert!(!poll(&mut ui, &mut rune::Tx::default()));
+
+        ui.picker.console.auth = AuthState::SignedOut;
+        assert_eq!(due(&ui.picker.console), None, "signing in is the person's");
+        assert!(!poll(&mut ui, &mut rune::Tx::default()));
+    }
+
+    #[test]
+    fn turning_the_lab_off_cancels_in_flight_console_work() {
+        let mut ui = console_ui(saved("opencode", "audio-vision", "high"), false);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (_sender, events) = std::sync::mpsc::channel();
+        ui.picker.console.busy = Some(Busy::Login);
+        ui.picker.console.events = Some(events);
+        ui.picker.console.device = Some(crate::console::fixture_device_authorization());
+        ui.picker.console.cancel_login = Some(cancel.clone());
+        let before_generation = ui.picker.console.generation;
+
+        ui.settings.labs.console_dictation = false;
+        assert!(poll(&mut ui, &mut rune::Tx::default()));
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(ui.picker.console.busy.is_none());
+        assert!(ui.picker.console.events.is_none());
+        assert!(ui.picker.console.device.is_none());
+        assert_ne!(ui.picker.console.generation, before_generation);
+        assert!(
+            !poll(&mut ui, &mut rune::Tx::default()),
+            "steady state with Lab off starts no Console work"
+        );
     }
 
     #[test]

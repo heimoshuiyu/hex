@@ -274,6 +274,7 @@ pub(super) fn process_dictation_job(
             inference_ms,
             total_started: started,
             recording: job.recording.take(),
+            retry: job.retry.clone(),
             allow_yolo: job.by_shortcut,
         };
         let mut adapter = WindowsOutputAdapter {

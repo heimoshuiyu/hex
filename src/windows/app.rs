@@ -500,19 +500,22 @@ impl WindowsDesktopHost {
     }
 
     /// Starts a preparation that isn't a swap, dropping any swap it
-    /// supersedes so that swap's way back can never commit.
+    /// supersedes so that swap's way back can never commit. Returns whether
+    /// it started: Console runs no local model, so an automatic switch
+    /// leaves that to its caller.
     fn start_preparation(
         &mut self,
         selection: crate::transcription::models::TranscriptionSelection,
         installed_only: bool,
-    ) {
+    ) -> bool {
         // Only automatic switching reaches this while Console dictates; an
         // explicit local choice saves Local first (choose_local).
         if self.remote_enabled() {
-            return;
+            return false;
         }
         self.pending_swap = None;
         self.preparation.start(selection, installed_only);
+        true
     }
 
     /// A layout change not yet polled counts as before this choice, so it
@@ -581,8 +584,15 @@ impl WindowsDesktopHost {
                 self.app_switcher.cancel_applying();
             }
             self.checking = false;
-            self.start_preparation(selection, true);
-            self.automatic_preparation = Some(AutomaticSwitch::Keyboard);
+            if self.start_preparation(selection, true) {
+                self.automatic_preparation = Some(AutomaticSwitch::Keyboard);
+            } else {
+                // Console runs no local model: settle the layout switch
+                // without loading one or replacing the saved pair, so no
+                // automatic preparation stays pending.
+                self.keyboard_switcher.cancel_applying();
+                self.pending_swap = None;
+            }
         } else {
             // The current model stays, but an older manual preparation must
             // not replace it.
@@ -642,8 +652,13 @@ impl WindowsDesktopHost {
             self.keyboard_switcher.cancel_applying();
         }
         self.checking = false;
-        self.start_preparation(selection, true);
-        self.automatic_preparation = Some(AutomaticSwitch::App);
+        if self.start_preparation(selection, true) {
+            self.automatic_preparation = Some(AutomaticSwitch::App);
+        } else {
+            // Console runs no local model: settle the app switch without
+            // loading one or replacing the saved pair.
+            self.app_switcher.cancel_applying();
+        }
     }
 
     fn model_ready(&self) -> bool {
@@ -840,12 +855,21 @@ impl WindowsDesktopHost {
         }
         let model_changed = previous.transcription.model != current.transcription.model
             || previous.transcription.language != current.transcription.language;
+        let remote_changed =
+            crate::app_settings::remote_transcription_enabled(&previous) != self.remote_enabled();
         // A running listener applies them in place, so listening never stops
-        // for a settings change.
+        // for a settings change, except when leaving Console without a ready
+        // local model: stop cleanly so refresh() checks the file or marks
+        // ModelRequired.
         if let Some(listener) = &self.listener {
-            let _ = listener.updates.send(Box::new(current.clone()));
-        } else if model_changed && self.listen_when_ready {
-            // A listener waiting for a model starts once one is chosen.
+            if remote_changed && !self.remote_enabled() && !self.model_ready() {
+                self.signal_stop(ListenerStatus::Disabling);
+            } else {
+                let _ = listener.updates.send(Box::new(current.clone()));
+            }
+        } else if (model_changed || remote_changed) && self.listen_when_ready {
+            // A listener waiting for a model starts once one is chosen or
+            // Console becomes available.
             self.start();
         }
     }

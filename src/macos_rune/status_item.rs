@@ -650,7 +650,7 @@ struct StatusItemController {
     /// (`model_menu::update_transcription` rebuilds them).
     models_menu: Retained<NSMenu>,
     model_items: RefCell<Vec<(TranscriptionModelId, Retained<NSMenuItem>)>>,
-    model_console: Retained<NSMenuItem>,
+    model_console: console::ConsoleMenuItem,
     model_empty: Retained<NSMenuItem>,
     model_preparing: Retained<NSMenuItem>,
     model_cancel: Retained<NSMenuItem>,
@@ -896,7 +896,7 @@ pub fn installed() -> bool {
     STATUS_ITEM.with(|controller| controller.borrow().is_some())
 }
 
-pub(super) use console::update_console;
+pub(super) use console::{console_menu_ready, update_console};
 #[derive(Debug, Default, Eq, PartialEq)]
 struct MeetingMenu {
     status: Option<String>,

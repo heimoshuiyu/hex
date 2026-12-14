@@ -349,7 +349,8 @@ pub struct HistoryDraft {
     /// The dictation's audio: Labs › Keep recordings' copy for a successful
     /// result, or a recovery-purpose copy for a failure or cancel.
     pub recording: Option<Recording>,
-    /// The speech model that transcribed it ([`dictation_model`]).
+    /// The speech model that transcribed it: [`dictation_model`] for a local
+    /// one, or the Console model's ID that Retry names.
     pub model: Option<String>,
 }
 
