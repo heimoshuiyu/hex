@@ -1,6 +1,7 @@
 //! Shortcut and control transitions for dictation. Capture boundaries belong to the audio owner.
 use super::*;
 use crate::dictation::cancel::CancelOutcome;
+use crate::dictation::context::ContextSnapshot;
 
 /// Brings the HUD and the Caps Lock light up with the press, then starts the
 /// capture. `start` waits until the microphone delivers audio through the

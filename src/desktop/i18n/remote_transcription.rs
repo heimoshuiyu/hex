@@ -27,6 +27,9 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Variant", ["Wariant", "变体", "バリアント", "Variante", "Variante", "Варіант"]),
     ("Refresh models", ["Odśwież modele", "刷新模型", "モデルを更新", "Modelle aktualisieren", "Actualizar modelos", "Оновити моделі"]),
     ("Remote dictations finish as one clip; live words and Stop phrase need Local transcription", ["Zdalne dyktowanie kończy się jako jeden klip; słowa na żywo i fraza zatrzymania wymagają lokalnej transkrypcji", "远程听写以整段音频完成；实时文本和停止短语需要本地转录", "リモート音声入力は1つのクリップで完了します。ライブ文字と停止フレーズにはローカル文字起こしが必要です", "Remote-Diktate werden als ein Clip abgeschlossen; Live-Wörter und Stoppphrase benötigen lokale Transkription", "Los dictados remotos terminan como un solo clip; las palabras en vivo y la frase de parada necesitan transcripción local", "Віддалені диктування завершуються одним кліпом; живі слова та стоп-фраза потребують локальної транскрипції"]),
+    ("OpenCode Console dictation", ["Dyktowanie OpenCode Console", "OpenCode Console 听写", "OpenCode Console 音声入力", "OpenCode Console-Diktat", "Dictado de OpenCode Console", "Диктування OpenCode Console"]),
+    ("Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model", ["Dodaj kartę OpenCode Console do wyboru modelu mowy, aby transkrybować dyktowanie zalogowanym modelem Console", "在语音模型选择器中添加 OpenCode Console 卡片，使用已登录的 Console 模型转录听写", "音声モデルピッカーに OpenCode Console カードを追加し、サインイン済みの Console モデルで音声入力を文字起こしします", "Füge der Sprachmodell-Auswahl eine OpenCode-Console-Karte hinzu, um Diktate mit einem angemeldeten Console-Modell zu transkribieren", "Añade una tarjeta de OpenCode Console al selector de modelos de voz para transcribir dictados con un modelo de Console con sesión iniciada", "Додайте картку OpenCode Console до вибору моделі мовлення, щоб транскрибувати диктування за допомогою авторизованої моделі Console"]),
+    ("Turn on Labs › OpenCode Console dictation to retry this recording.", ["Włącz Labs › Dyktowanie OpenCode Console, aby ponowić to nagranie.", "打开 Labs › OpenCode Console 听写以重试此录音。", "この録音を再試行するには、Labs › OpenCode Console 音声入力をオンにしてください。", "Aktiviere Labs › OpenCode Console-Diktat, um diese Aufnahme erneut zu versuchen.", "Activa Labs › Dictado de OpenCode Console para volver a intentar esta grabación.", "Увімкніть Labs › Диктування OpenCode Console, щоб повторити цей запис."]),
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
@@ -75,6 +78,15 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     (
         "Remote dictations finish as one clip; live words and Stop phrase need Local transcription",
         "Les dictées à distance se terminent en un seul clip ; les mots en direct et la phrase d’arrêt nécessitent la transcription locale",
+    ),
+    ("OpenCode Console dictation", "Dictée OpenCode Console"),
+    (
+        "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model",
+        "Ajouter une carte OpenCode Console au sélecteur de modèle vocal pour transcrire les dictées avec un modèle Console connecté",
+    ),
+    (
+        "Turn on Labs › OpenCode Console dictation to retry this recording.",
+        "Activez Labs › Dictée OpenCode Console pour réessayer cet enregistrement.",
     ),
 ];
 
@@ -125,6 +137,15 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Remote dictations finish as one clip; live words and Stop phrase need Local transcription",
         "Os ditados remotos terminam como um único clipe; palavras ao vivo e a frase de parada exigem transcrição local",
     ),
+    ("OpenCode Console dictation", "Ditado do OpenCode Console"),
+    (
+        "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model",
+        "Adicionar um cartão do OpenCode Console ao seletor de modelos de fala para transcrever ditados com um modelo Console conectado",
+    ),
+    (
+        "Turn on Labs › OpenCode Console dictation to retry this recording.",
+        "Ative Labs › Ditado do OpenCode Console para tentar esta gravação novamente.",
+    ),
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
@@ -173,6 +194,15 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     (
         "Remote dictations finish as one clip; live words and Stop phrase need Local transcription",
         "Удалённые диктовки завершаются одним клипом; живые слова и стоп-фраза требуют локальной транскрипции",
+    ),
+    ("OpenCode Console dictation", "Диктовка OpenCode Console"),
+    (
+        "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model",
+        "Добавить карточку OpenCode Console в выбор модели речи для транскрипции диктовок авторизованной моделью Console",
+    ),
+    (
+        "Turn on Labs › OpenCode Console dictation to retry this recording.",
+        "Включите Labs › Диктовка OpenCode Console, чтобы повторить эту запись.",
     ),
 ];
 
@@ -223,6 +253,15 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Remote dictations finish as one clip; live words and Stop phrase need Local transcription",
         "A távoli diktálások egy klipben fejeződnek be; az élő szavak és a leállítási kifejezés helyi átiratot igényelnek",
     ),
+    ("OpenCode Console dictation", "OpenCode Console diktálás"),
+    (
+        "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model",
+        "Adjon hozzá egy OpenCode Console kártyát a beszédmodell-választóhoz, hogy bejelentkezett Console-modellel írja át a diktálásokat",
+    ),
+    (
+        "Turn on Labs › OpenCode Console dictation to retry this recording.",
+        "Kapcsolja be a Labs › OpenCode Console diktálás funkciót a felvétel újrapróbálásához.",
+    ),
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
@@ -271,5 +310,14 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     (
         "Remote dictations finish as one clip; live words and Stop phrase need Local transcription",
         "Uzak dikteler tek klip olarak tamamlanır; canlı kelimeler ve durdurma ifadesi yerel transkripsiyon gerektirir",
+    ),
+    ("OpenCode Console dictation", "OpenCode Console diktesi"),
+    (
+        "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model",
+        "Oturum açılmış bir Console modeliyle dikteleri yazıya dökmek için konuşma modeli seçicisine bir OpenCode Console kartı ekleyin",
+    ),
+    (
+        "Turn on Labs › OpenCode Console dictation to retry this recording.",
+        "Bu kaydı yeniden denemek için Labs › OpenCode Console diktesi özelliğini açın.",
     ),
 ];

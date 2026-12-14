@@ -129,7 +129,9 @@ macro_rules! define_features {
             /// (in addition to `Lock::Labs`, which locks every Labs feature).
             pub const fn lock(self) -> Option<crate::policy::Lock> {
                 match self {
-                    Self::VoicePrompt => Some(crate::policy::Lock::OpenCodeProcessing),
+                    Self::VoicePrompt | Self::ConsoleDictation => {
+                        Some(crate::policy::Lock::OpenCodeProcessing)
+                    }
                     _ if matches!(self.group(), Group::Meetings) => {
                         Some(crate::policy::Lock::Meetings)
                     }
@@ -281,6 +283,7 @@ define_features! {
     CompositorShortcuts => labs(compositor_shortcuts), "compositor-shortcuts", Shortcuts, Everyone, LINUX, 20261210;
     OnlyMyLanguages => labs(only_my_languages), "only-my-languages", Models, Everyone, EVERY, 20261210, extra: ["labs.auto_languages"];
     SettingsRows => labs(settings_rows), "settings-rows", Dictation, Everyone, EVERY, 20261214, extra: ["labs.settings_rows_icons", "labs.settings_rows_agents_done"];
+    ConsoleDictation => labs(console_dictation), "console-dictation", Models, Everyone, EVERY, 20261214;
 }
 
 impl Feature {

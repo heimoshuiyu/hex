@@ -62,7 +62,7 @@ pub(crate) fn capture_frontmost(long_edge: u32) -> Result<ImageAttachment, Captu
     let source = capture_core::Source::Window(window.id);
     let image = match capture_core::screenshot_with(
         &source,
-        &super::exclusions(),
+        &super::take::exclusions(),
         Some(long_edge),
         false,
     ) {

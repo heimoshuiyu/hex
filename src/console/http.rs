@@ -1,6 +1,6 @@
 //! Small HTTPS exchanges for Console. Most are bounded; a transcription POST
-//! has no deadline. No helper ever logs a URL, header, request body, or
-//! response body.
+//! has no overall deadline, though every exchange keeps net's connect cap.
+//! No helper ever logs a URL, header, request body, or response body.
 
 use std::time::Duration;
 
@@ -36,10 +36,10 @@ pub(crate) fn post_json(
     post_json_with_timeout(url, body, headers, Some(timeout), max_response)
 }
 
-/// One Console POST with no client-side deadline. A transcription may
-/// legitimately wait on a slow upload or a provider that reasons for minutes,
-/// so this exchange ends only with a response, a transport error, or the
-/// process.
+/// One Console POST with no overall client-side deadline. A transcription
+/// may legitimately wait on a slow upload or a provider that reasons for
+/// minutes, so this exchange ends only with a response, a transport error,
+/// or the process; connecting still fails after net's 15 seconds.
 pub(crate) fn post_json_unbounded(
     url: &str,
     body: &[u8],
@@ -69,22 +69,19 @@ fn post_json_with_timeout(
 }
 
 fn agent(url: &str, timeout: Option<Duration>) -> ureq::Agent {
+    // A transcription with no overall deadline keeps one where it starts:
+    // net's 15-second connect cap, so a dead or blackholed host fails instead
+    // of holding the dictation forever. Only the whole exchange is
+    // unbounded, never the connection.
     crate::net::agent(url, |config| {
-        let config = config
+        config
             .https_only(true)
             // In particular, device and token POSTs must never replay their
             // payload at a redirect target. Authenticated requests also keep
             // their bearer token on this one origin.
             .max_redirects(0)
             .http_status_as_error(false)
-            .timeout_global(timeout);
-        if timeout.is_none() {
-            // net's 15-second connect cap is for downloads and catalog reads.
-            // A transcription with no deadline has no connect deadline either.
-            config.timeout_connect(None)
-        } else {
-            config
-        }
+            .timeout_global(timeout)
     })
 }
 
@@ -114,4 +111,24 @@ fn finish(
 
 fn user_agent() -> String {
     format!("hex/{}", crate::VERSION)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A transcription with no overall deadline still fails a dead host:
+    /// the agent keeps net's connect timeout and adds no global one.
+    #[test]
+    fn an_unbounded_exchange_keeps_the_connect_timeout() {
+        let bounded = agent("https://api.opencode.ai/", Some(Duration::from_secs(45)))
+            .config()
+            .timeouts();
+        assert_eq!(bounded.global, Some(Duration::from_secs(45)));
+        assert_eq!(bounded.connect, Some(Duration::from_secs(15)));
+
+        let unbounded = agent("https://api.opencode.ai/", None).config().timeouts();
+        assert_eq!(unbounded.global, None);
+        assert_eq!(unbounded.connect, Some(Duration::from_secs(15)));
+    }
 }

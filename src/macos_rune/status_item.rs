@@ -646,7 +646,7 @@ struct StatusItemController {
     _menu: Retained<NSMenu>,
     target: Retained<StatusItemTarget>,
     model_items: Vec<(TranscriptionModelId, Retained<NSMenuItem>)>,
-    model_console: Retained<NSMenuItem>,
+    model_console: console::ConsoleMenuItem,
     model_empty: Retained<NSMenuItem>,
     model_preparing: Retained<NSMenuItem>,
     model_cancel: Retained<NSMenuItem>,
@@ -945,7 +945,7 @@ pub fn update_transcription(entries: &[ModelMenuEntry], status: &PreparationStat
     });
 }
 
-pub(super) use console::update_console;
+pub(super) use console::{console_menu_ready, update_console};
 
 #[derive(Debug, Default, Eq, PartialEq)]
 struct MeetingMenu {

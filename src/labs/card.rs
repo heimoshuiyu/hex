@@ -131,6 +131,7 @@ impl Feature {
             Self::HistoryActions => "History actions",
             Self::OnlyMyLanguages => "Only my languages",
             Self::SettingsRows => "New settings layout",
+            Self::ConsoleDictation => "OpenCode Console dictation",
         }
     }
 
@@ -498,6 +499,9 @@ impl Feature {
             }
             Self::SettingsRows => {
                 "Flat groups, plainer names and one-click controls in every settings view"
+            }
+            Self::ConsoleDictation => {
+                "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model"
             }
         }
     }

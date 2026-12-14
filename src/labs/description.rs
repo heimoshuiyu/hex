@@ -372,6 +372,9 @@ impl Feature {
             Self::SettingsRows => {
                 "Draw every settings view in flat groups with headings on the rows' text edge, roomier rows and optional row icons, and shortcut keys without a tray until you point at them. General is regrouped to follow a dictation: Shortcut, Microphone, Transcription, Spelling, While dictating, History, App, then Agents. Rows get plainer names and subtitles, the update channel becomes a Get Dev builds switch, and an optional shortcut's recorder has a ⌫ key that turns it off"
             }
+            Self::ConsoleDictation => {
+                "Add OpenCode Console as a speech model source in General's picker (every OS). Turning it off returns dictation to your local model without erasing your saved Console choice or sign-in; turning it back on restores it"
+            }
         }
     }
 }

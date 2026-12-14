@@ -3188,6 +3188,9 @@ fn the_transcription_picker_asks_the_service_for_a_model() {
 #[test]
 fn console_and_local_cards_share_one_selection_without_replacing_the_local_model() {
     let mut rt = runtime("picker", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
+    rt.invalidate();
+    settle(&mut rt);
     let retained = rt.state.settings.transcription.clone();
     tap(&mut rt, "console-use");
     assert_eq!(
@@ -3216,7 +3219,15 @@ fn console_and_local_cards_share_one_selection_without_replacing_the_local_model
 
 #[test]
 fn a_local_picker_keeps_console_to_a_compact_entry() {
-    let rt = runtime("picker", false, PANE_SIZE);
+    let mut rt = runtime("picker", false, PANE_SIZE);
+    assert!(
+        rt.find("console-card").is_none(),
+        "Console card is hidden while Labs › OpenCode Console dictation is off"
+    );
+
+    rt.state.settings.labs.console_dictation = true;
+    rt.invalidate();
+    settle(&mut rt);
     assert!(rt.find("console-card").is_some());
     assert!(rt.find("console-use").is_some());
     assert!(rt.find("console-account").is_none());
@@ -3234,6 +3245,14 @@ fn a_local_picker_keeps_console_to_a_compact_entry() {
             .iter()
             .any(|text| matches!(text.as_str(), "Checking…" | "Signed in" | "Signed out")),
         "no account state while Local dictates: {shown:?}"
+    );
+
+    rt.state.settings.labs.console_dictation = false;
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        rt.find("console-card").is_none(),
+        "turning the Lab off hides the Console card again"
     );
 }
 
@@ -5099,6 +5118,7 @@ fn history_retry_fills_in_place_and_keeps_failed_entries_retryable() {
         .unwrap()
         .unwrap();
     let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
     rt.state.history = history::HistoryPane::shared(Some(history.clone()));
     rt.state.history.reload(false);
     rt.state.history.selected = Some(id);
@@ -5216,6 +5236,7 @@ fn history_retry_replaces_cancelled_words_in_place() {
         .unwrap()
         .unwrap();
     let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
     rt.state.history = history::HistoryPane::shared(Some(history.clone()));
     rt.state.settings.labs.history_stats = true;
     rt.state.history.reload(true);
@@ -5283,6 +5304,7 @@ fn console_retry_without_a_model_reports_and_stays_retryable() {
         .unwrap()
         .unwrap();
     let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
     rt.state.history = history::HistoryPane::shared(Some(history.clone()));
     rt.state.history.reload(false);
     rt.state.history.selected = Some(id);
@@ -5305,5 +5327,101 @@ fn console_retry_without_a_model_reports_and_stays_retryable() {
         .find(|entry| entry.id == id)
         .unwrap();
     assert!(entry.recovery.is_some());
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// With Labs › OpenCode Console dictation off, a saved Console recovery entry
+/// stays readable with its pinned metadata, Console Retry is disabled with a
+/// hint, Local recovery Retry still works, and re-enabling the Lab restores
+/// Console Retry with the saved pin.
+#[test]
+fn console_history_retry_is_blocked_with_lab_off_and_restored_with_lab_on() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory =
+        std::env::temp_dir().join(format!("hex-rune-console-retry-lab-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let console_id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::console("opencode", "gemini-4-hydrogen", Some("high")),
+            Some("gemini-4-hydrogen".into()),
+        )
+        .unwrap()
+        .unwrap();
+    let local_id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::local(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.history.reload(false);
+    rt.state.history.selected = Some(console_id);
+    rt.invalidate();
+    settle(&mut rt);
+
+    let shown = texts(&rt);
+    assert!(
+        shown.iter().any(
+            |text| text == "Turn on Labs › OpenCode Console dictation to retry this recording."
+        ),
+        "missing Lab hint: {shown:?}"
+    );
+    tap(&mut rt, "history-retry");
+    settle(&mut rt);
+    assert!(
+        rt.state.history.retry.is_none(),
+        "disabled Console Retry must not start a worker while Lab is off"
+    );
+    // Saved entry and pinned retry metadata stay readable.
+    let saved = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == console_id)
+        .unwrap();
+    let pin = saved.recovery.as_ref().unwrap().retry.as_ref().unwrap();
+    assert_eq!(pin.provider.as_deref(), Some("opencode"));
+    assert_eq!(pin.model.as_deref(), Some("gemini-4-hydrogen"));
+    assert_eq!(pin.variant.as_deref(), Some("high"));
+
+    // Local recovery Retry stays enabled while the Console Lab is off.
+    rt.state.history.selected = Some(local_id);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        !texts(&rt).iter().any(
+            |text| text == "Turn on Labs › OpenCode Console dictation to retry this recording."
+        ),
+        "Local recovery entry must not show Console Lab hint"
+    );
+
+    // Turning the Lab back on re-enables Console Retry with the saved pin.
+    rt.state.settings.labs.console_dictation = true;
+    rt.state.history.selected = Some(console_id);
+    rt.invalidate();
+    settle(&mut rt);
+    let shown = texts(&rt);
+    assert!(
+        shown.iter().any(|text| {
+            text == "Retry uses the saved audio only. The clipboard and screenshot weren't saved."
+        }),
+        "expected audio-only Console note once Lab is on: {shown:?}"
+    );
     let _ = std::fs::remove_dir_all(&directory);
 }

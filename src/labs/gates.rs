@@ -719,6 +719,21 @@ pub(crate) fn voice_prompt_under(policy: crate::policy::Policy) -> bool {
     feature_on(Feature::VoicePrompt) && !policy.locks(crate::policy::Lock::OpenCodeProcessing)
 }
 
+/// Labs › OpenCode Console dictation: send listener dictations to the
+/// signed-in OpenCode Console account instead of a local model (every OS;
+/// read on worker paths without an explicit `AppSettings` snapshot). An
+/// organization's `DisableOpenCodeProcessing` or `DisableLabs` lock reads as
+/// off.
+pub fn console_dictation() -> bool {
+    console_dictation_under(crate::policy::Policy::current())
+}
+
+/// [`console_dictation`] under an explicit policy, so its managed locks are
+/// read where the gate is tested.
+pub(crate) fn console_dictation_under(policy: crate::policy::Policy) -> bool {
+    feature_on(Feature::ConsoleDictation) && policy.labs_lock(Feature::ConsoleDictation).is_none()
+}
+
 /// The words that start a voice prompt (read as each dictation's processing
 /// starts, only while [`voice_prompt`] is on).
 pub fn voice_prompt_phrase() -> String {

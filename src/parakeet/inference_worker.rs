@@ -25,7 +25,7 @@ pub(super) fn run(
     output: &SyncSender<OutputJob>,
     events: &mpsc::Sender<WorkerEvent>,
 ) {
-    while let Ok(job) = jobs.recv() {
+    while let Ok(mut job) = jobs.recv() {
         // A cancel that arrived while this job waited never starts the
         // request, and still settles its ordered output slot.
         if job.cancel.is_cancelled() {

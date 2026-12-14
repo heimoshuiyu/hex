@@ -12,9 +12,25 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "macos")]
 static RUNTIME: OnceLock<RwLock<(bool, RemoteTranscriptionSettings)>> = OnceLock::new();
 
+/// Whether Labs › OpenCode Console dictation is enabled for `settings`
+/// under `policy` (without reading the process switch bank).
+pub(crate) fn console_dictation_available_under(
+    settings: &super::AppSettings,
+    policy: crate::policy::Policy,
+) -> bool {
+    crate::labs::Feature::ConsoleDictation.enabled_under(settings, policy)
+}
+
+/// Whether Labs › OpenCode Console dictation is enabled for `settings` in
+/// this build, OS, and managed policy.
+pub fn console_dictation_available(settings: &super::AppSettings) -> bool {
+    console_dictation_available_under(settings, crate::policy::Policy::current())
+}
+
 /// Whether this settings snapshot sends hotkey dictations to Console.
 pub fn remote_transcription_enabled(settings: &super::AppSettings) -> bool {
-    settings.remote_transcription.backend == RemoteTranscriptionBackend::Console
+    console_dictation_available(settings)
+        && settings.remote_transcription.backend == RemoteTranscriptionBackend::Console
 }
 
 #[cfg(target_os = "macos")]
@@ -98,11 +114,57 @@ mod tests {
     }
 
     #[test]
-    fn the_console_card_is_the_only_runtime_opt_in() {
+    fn console_dictation_requires_the_lab_and_preserves_saved_choices_across_toggles() {
         let mut settings = crate::app_settings::AppSettings::default();
+        assert!(!console_dictation_available(&settings));
         assert!(!remote_transcription_enabled(&settings));
+
+        // Saved backend=console with the Lab off projects back to Local.
         settings.remote_transcription.backend = RemoteTranscriptionBackend::Console;
+        settings.remote_transcription.console.provider_key = "opencode".into();
+        settings.remote_transcription.console.model_id = "gemini-4-hydrogen".into();
+        settings.remote_transcription.console.variant = "low".into();
+        settings.remote_transcription.include_clipboard = true;
+        settings.remote_transcription.include_screenshot = true;
+        assert!(!console_dictation_available(&settings));
+        assert!(!remote_transcription_enabled(&settings));
+
+        // Turning the Lab on restores Console with every saved choice intact.
+        settings.labs.console_dictation = true;
+        assert!(console_dictation_available(&settings));
         assert!(remote_transcription_enabled(&settings));
+
+        // Turning the Lab off again projects back to Local without rewriting
+        // backend, provider, model, variant, or context switches.
+        settings.labs.console_dictation = false;
+        assert!(!console_dictation_available(&settings));
+        assert!(!remote_transcription_enabled(&settings));
+        assert_eq!(
+            settings.remote_transcription.backend,
+            RemoteTranscriptionBackend::Console
+        );
+        assert_eq!(
+            settings.remote_transcription.console.provider_key,
+            "opencode"
+        );
+        assert_eq!(
+            settings.remote_transcription.console.model_id,
+            "gemini-4-hydrogen"
+        );
+        assert_eq!(settings.remote_transcription.console.variant, "low");
+        assert!(settings.remote_transcription.include_clipboard);
+        assert!(settings.remote_transcription.include_screenshot);
+
+        // Turning it back on restores Console directly.
+        settings.labs.console_dictation = true;
+        assert!(remote_transcription_enabled(&settings));
+
+        // Managed policy locks hold the Lab off without mutating saved state.
+        let opencode_lock =
+            crate::policy::Policy::default().with(crate::policy::Lock::OpenCodeProcessing);
+        let labs_lock = crate::policy::Policy::default().with(crate::policy::Lock::Labs);
+        assert!(!console_dictation_available_under(&settings, opencode_lock));
+        assert!(!console_dictation_available_under(&settings, labs_lock));
     }
 
     #[test]

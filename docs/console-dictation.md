@@ -1,23 +1,40 @@
 # OpenCode Console dictation
 
-OpenCode Console is a first-class Speech model card, not a Labs feature. It
-sends listener dictation (a shortcut, `hex dictation`, or the local API's
-`/dictations`) to the signed-in Console model while Meetings, Annotate, the
-read-only local APIs (`/streams` and `/transcriptions`), and local model
-preparation stay local.
+OpenCode Console dictation lives behind **Labs › OpenCode Console dictation**
+(`labs.console_dictation`, CLI name `console-dictation`, Models group, every OS,
+off by default). While enabled, it adds an **OpenCode Console** card to
+General's Speech model picker and sends listener dictation (a shortcut,
+`hex dictation`, or the local API's `/dictations`) to the signed-in Console
+model while Meetings, Annotate, the read-only local APIs (`/streams` and
+`/transcriptions`), and local model preparation stay local.
 
+While **Labs › OpenCode Console dictation** is off (the default):
+- General's Speech model picker hides the Console card and macOS's menu bar
+  hides the Console row and its separator.
+- Hex never constructs `console::shared()`, reads the Console session file,
+  starts Console login/catalog workers, or starts a Console `RemoteWorker` for
+  dictation or History Retry.
+- Turning the Lab off while `remote_transcription.backend` is `console` does not
+  rewrite `remote_transcription.backend`, model, variant, context switches, or
+  the Console session file. Dictation projects back to the retained local model,
+  automatic keyboard/app model switching resumes, and any in-flight Console
+  login/catalog poll is cancelled. Turning the Lab back on restores Console
+  dictation with the saved choices intact.
+- Saved Console History recovery entries and their pinned retry metadata remain
+  readable, while Console Retry is disabled with a hint to enable **Labs ›
+  OpenCode Console dictation**; Local recovery Retry keeps working.
 
-General's Speech model picker includes an **OpenCode Console** card alongside
-the local cards; it is not a Labs feature and has no Labs switch or separate
-Backend control. While Local is selected the card is a compact entry whose
-**Use** selects Console and expands its account, catalog, variant, Refresh
-models, Clipboard, and Screenshot controls. Opening Compare under Local starts
-no Console session or catalog read. Choosing any local card selects Local. The
-persisted `remote_transcription.backend` field is only that card-selection
-state, defaulting to Local. The ordinary `transcription` pair remains the
-retained local choice, so returning from Console does not download or replace
-it. While Console is selected, no local card reads In use, General names the
-Console model and account state, and the local Language row is hidden.
+While the Lab is on, General's Speech model picker includes an **OpenCode
+Console** card alongside the local cards. While Local is selected the card is a
+compact entry whose **Use** selects Console and expands its account, catalog,
+variant, Refresh models, Clipboard, and Screenshot controls. Opening Compare
+under Local starts no Console session or catalog read. Choosing any local card
+selects Local. The persisted `remote_transcription.backend` field is that
+card-selection state, defaulting to Local. The ordinary `transcription` pair
+remains the retained local choice, so returning from Console does not download
+or replace it. While Console is active (`labs.console_dictation` on and
+`remote_transcription.backend == console`), no local card reads In use, General
+names the Console model and account state, and the local Language row is hidden.
 
 On macOS's menu bar, Speech Model lists **OpenCode Console** above the downloaded
 models. From Local, a saved session and model let it select Console and keep
@@ -67,11 +84,13 @@ On Linux and Windows the output worker finishes the pinned context and submits
 the request; on macOS the existing dictation inference worker does, so the
 shortcut path never waits for an attachment or the network. macOS's remote
 network wait does not hold the local dictation inference guard, so Meetings and
-Annotate can use their own local model meanwhile. Connecting, queue wait, and
-the HTTP exchange have no fixed deadline: a long recording, a slow upload, or
-a provider that reasons for minutes may take as long as it needs. On the
-Console path, Hex adds no fixed connect, request, job, or finish deadline of
-its own, and never aborts a stuck exchange; a caller's HTTP client or runtime
+Annotate can use their own local model meanwhile. Queue wait and the HTTP
+exchange have no fixed deadline: a long recording, a slow upload, or a
+provider that reasons for minutes may take as long as it needs. On the
+Console path, Hex adds no fixed request, job, or finish deadline of its own,
+and never aborts a stuck exchange; only connecting is bounded, by the same
+15-second cap as every other HTTPS request, so a dead or blackholed host
+fails instead of holding the dictation. A caller's HTTP client or runtime
 may still impose one. An accepted cancel suppresses that dictation's paste,
 success History entry, and done tone. A cancelled queued job never runs; an
 exchange already in flight cannot be interrupted, so cancelling it discards
@@ -219,8 +238,11 @@ latency origin and inference waiting has a separate start, so earlier output
 work cannot inflate it; Linux and Windows keep their single output worker's
 baseline timing.
 
-Checks: `the_console_card_is_the_only_runtime_opt_in`,
+Checks: `console_dictation_requires_the_lab_and_preserves_saved_choices_across_toggles`,
 `the_console_card_selects_remote_and_a_local_card_selects_local`,
+`console_dictation_is_locked_by_opencode_processing_and_labs_without_losing_saved_backend`,
+`console_history_retry_is_blocked_with_lab_off_and_restored_with_lab_on`,
+`turning_the_lab_off_cancels_in_flight_console_work`,
 `console_menu_entry_is_checked_and_named_only_while_console_runs`,
 `console_menu_needs_a_signed_in_saved_model`,
 `a_local_model_stays_clickable_while_console_dictates`, the catalog
@@ -293,7 +315,8 @@ writer.
 
 ## Settings and Control Surface
 
-General's Console card persists only `remote_transcription.backend`,
+General's Console card persists `labs.console_dictation` (the Labs opt-in
+switch, off by default) alongside `remote_transcription.backend`,
 `remote_transcription.console.provider_key`,
 `remote_transcription.console.model_id`,
 `remote_transcription.console.variant`,
@@ -304,3 +327,10 @@ variant is empty for the model's Default; both context switches default to
 off. Console tokens, device codes, login state, catalog data, and session JSON
 are deliberately not settings keys or `/control` fields, and there is no CLI
 free-form Console URL or API-key setting.
+
+An organization's `DisableOpenCodeProcessing` or `DisableLabs` lock covers
+Console dictation: `labs.console_dictation` is forced off in memory (while the
+saved switch and `remote_transcription.backend` stay preserved on disk),
+`hex settings set labs.console_dictation on` and
+`hex settings set remote_transcription.backend console` are refused as
+`managed`, and leaving Console for Local stays allowed.

@@ -295,6 +295,9 @@ pub(crate) struct DeliveryInput {
     pub(crate) inference_ms: u64,
     pub(crate) total_started: Instant,
     pub(crate) recording: Option<Recording>,
+    /// The speech source this dictation used, so History names a Console
+    /// model instead of the local one the picker still saves.
+    pub(crate) retry: Option<HistoryRetry>,
     /// Whether this capture was started by a shortcut and is therefore
     /// eligible for Labs › YOLO mode.
     pub(crate) allow_yolo: bool,
@@ -420,6 +423,16 @@ pub(crate) fn deliver_with_flags(
     })
 }
 
+/// The model History names for a delivered dictation: the Console model that
+/// made its text, named as Retry names it, or the local speech model that ran.
+/// A Console pin with no model has none to name.
+fn recorded_model(retry: Option<&HistoryRetry>) -> Option<String> {
+    match retry {
+        Some(retry) if retry.is_console() => retry.model.clone(),
+        _ => crate::history::dictation_model(),
+    }
+}
+
 /// Records one successfully delivered dictation in History. History failures
 /// are logged and never fail the delivery that already happened.
 pub(crate) fn record_history(
@@ -439,7 +452,7 @@ pub(crate) fn record_history(
         inference_ms: input.inference_ms,
         total_ms: input.total_started.elapsed().as_millis() as u64,
         recording: input.recording.take(),
-        model: crate::history::dictation_model(),
+        model: recorded_model(input.retry.as_ref()),
     };
     match history.record(draft) {
         Ok(id) => id,
@@ -571,6 +584,7 @@ mod tests {
             inference_ms: 50,
             total_started: Instant::now(),
             recording: None,
+            retry: None,
             allow_yolo: true,
         }
     }

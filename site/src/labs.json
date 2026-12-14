@@ -1302,6 +1302,19 @@
       ],
       "summary": "Flat groups, plainer names and one-click controls in every settings view",
       "title": "New settings layout"
+    },
+    {
+      "added": "2026-12-14",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "console-dictation",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model",
+      "title": "OpenCode Console dictation"
     }
   ]
 }
