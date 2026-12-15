@@ -245,6 +245,9 @@ pub struct HistoryEntry {
     pub raw_text: String,
     /// Text that was actually inserted.
     pub final_text: String,
+    /// The local OCR text that prompted this transcription, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,6 +296,7 @@ impl HistoryEntry {
     fn text_bytes(&self) -> usize {
         self.raw_text.len()
             + self.final_text.len()
+            + self.ocr_prompt.as_ref().map_or(0, String::len)
             + self
                 .recovery
                 .as_ref()
@@ -341,6 +345,7 @@ pub struct HistoryDraft {
     pub kind: HistoryKind,
     pub raw_text: String,
     pub final_text: String,
+    pub ocr_prompt: Option<String>,
     pub application: Option<String>,
     pub processing: Option<HistoryProcessing>,
     pub audio_ms: u64,
@@ -367,6 +372,7 @@ impl HistoryDraft {
             kind,
             raw_text: String::new(),
             final_text: String::new(),
+            ocr_prompt: None,
             application: None,
             processing: None,
             audio_ms,
@@ -721,6 +727,9 @@ impl HistoryStore {
             kind: draft.kind,
             raw_text: truncated(&draft.raw_text, MAX_TEXT_BYTES),
             final_text: truncated(&draft.final_text, MAX_TEXT_BYTES),
+            ocr_prompt: draft
+                .ocr_prompt
+                .map(|prompt| truncated(&prompt, MAX_TEXT_BYTES)),
             application: draft
                 .application
                 .map(|application| truncated(&application, MAX_LABEL_BYTES)),
@@ -792,6 +801,7 @@ impl HistoryStore {
             kind,
             raw_text: text.clone(),
             final_text: text,
+            ocr_prompt: None,
             application: None,
             processing: None,
             audio_ms,
@@ -1377,6 +1387,7 @@ mod tests {
             kind: HistoryKind::Dictation,
             raw_text: format!("raw {text}"),
             final_text: text.to_string(),
+            ocr_prompt: None,
             application: Some("Zed".into()),
             processing: Some(HistoryProcessing {
                 profile: "Messages".into(),
@@ -1464,6 +1475,25 @@ mod tests {
         assert_eq!(ids("same words"), [same]);
         assert_eq!(ids("RAW rewritten"), [rewritten]);
         assert_eq!(ids("no such phrase"), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn the_ocr_prompt_stays_on_the_entry_and_survives_reopening() {
+        let path = temp_path("ocr-prompt");
+        let mut store = HistoryStore::open(path.clone(), HistoryRetention::Week, 0);
+        let mut with_prompt = draft("Route the build through HiveMind.");
+        with_prompt.ocr_prompt = Some("HiveMind\nOK".into());
+        let prompted = store.record(with_prompt, 1_000).unwrap().unwrap();
+        let plain = store
+            .record(draft("No screen context."), 2_000)
+            .unwrap()
+            .unwrap();
+        let reopened = HistoryStore::open(path, HistoryRetention::Week, 3_000);
+        assert_eq!(
+            reopened.entry(prompted).unwrap().ocr_prompt.as_deref(),
+            Some("HiveMind\nOK")
+        );
+        assert_eq!(reopened.entry(plain).unwrap().ocr_prompt, None);
     }
 
     #[test]

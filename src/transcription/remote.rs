@@ -500,6 +500,7 @@ fn transcribe_inner(console: &Console, request: RemoteRequest) -> Result<Transcr
         text,
         // Remote is whole-clip and non-streaming, with its own source
         // so telemetry never attributes this network request to local inference.
+        ocr_prompt: None,
         source: Source::Remote,
         finish_ms: started.elapsed().as_millis() as u64,
         // Console answers with text only; no language is reported back.

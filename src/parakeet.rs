@@ -145,6 +145,7 @@ struct ProcessorJob {
     timings: JobTimings,
     recording: Option<crate::history::Recording>,
     paste_audio: Option<Vec<f32>>,
+    ocr_prompt: Option<String>,
 }
 
 /// Pipeline timings carried from inference through output for the final log.
@@ -167,6 +168,8 @@ struct CompletedTranscript {
     nothing: bool,
     /// Corrected local transcript before mode processing.
     raw: String,
+    /// The local OCR text that prompted this transcription, when one did.
+    ocr_prompt: Option<String>,
     application: Option<String>,
     /// [`crate::dictation::context::ContextSnapshot::bundle_name`].
     bundle_name: Option<String>,
@@ -737,11 +740,19 @@ impl DictationWorker {
                     let transcriber = model
                         .activate(&selection)
                         .map_err(|error| error.to_string())?;
-                    crate::dictation::ocr_capture::with_ocr_prompt(capture_ocr.as_mut(), || {
-                        crate::dictation::vocabulary::for_capture(&screen_terms, || {
-                            transcriber.transcribe_with_language(samples)
-                        })
-                    })
+                    crate::dictation::ocr_capture::with_ocr_prompt(
+                        capture_ocr.as_mut(),
+                        |ocr_prompt| {
+                            crate::dictation::vocabulary::for_capture(&screen_terms, || {
+                                transcriber
+                                    .transcribe_with_language(samples)
+                                    .map(|mut heard| {
+                                        heard.ocr_prompt = ocr_prompt.map(str::to_owned);
+                                        heard
+                                    })
+                            })
+                        },
+                    )
                     .map_err(|error| error.to_string())
                 });
                 Box::new(
@@ -1127,6 +1138,7 @@ fn run_processor_worker(
                     text: processed.text,
                     nothing: processed.nothing,
                     raw: job.text,
+                    ocr_prompt: job.ocr_prompt,
                     application: job.context.application,
                     bundle_name: job.context.bundle_name,
                     return_to: job.return_to,
@@ -1628,6 +1640,7 @@ mod tests {
             },
             recording: None,
             paste_audio: None,
+            ocr_prompt: None,
         }
     }
 
@@ -1739,6 +1752,7 @@ mod tests {
                     raw: "yep".into(),
                     text: text.into(),
                     nothing: false,
+                    ocr_prompt: None,
                     application: Some(app.into()),
                     bundle_name: None,
                     return_to: None,
@@ -1815,6 +1829,7 @@ mod tests {
                 result: Box::new(Ok(CompletedTranscript {
                     text: text.into(),
                     nothing: false,
+                    ocr_prompt: None,
                     raw: text.into(),
                     application: None,
                     bundle_name: None,
@@ -1941,6 +1956,7 @@ mod tests {
                 result: Box::new(Ok(CompletedTranscript {
                     text: "misspoken".into(),
                     nothing: false,
+                    ocr_prompt: None,
                     raw: "misspoken".into(),
                     application: None,
                     bundle_name: None,
@@ -1973,6 +1989,7 @@ mod tests {
                 result: Box::new(Ok(CompletedTranscript {
                     text: "next".into(),
                     nothing: false,
+                    ocr_prompt: None,
                     raw: "next".into(),
                     application: None,
                     bundle_name: None,
@@ -2063,6 +2080,7 @@ mod tests {
                     result: Box::new(Ok(CompletedTranscript {
                         text: text.into(),
                         nothing: false,
+                        ocr_prompt: None,
                         raw: text.into(),
                         application: Some("Call".into()),
                         bundle_name: None,
@@ -2135,6 +2153,7 @@ mod tests {
             let mut completed = CompletedTranscript {
                 text: "a long message".into(),
                 nothing: false,
+                ocr_prompt: None,
                 raw: "a long message".into(),
                 application: None,
                 bundle_name: None,

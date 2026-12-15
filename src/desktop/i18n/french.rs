@@ -1502,4 +1502,5 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Search sessions…", "Rechercher des sessions…"),
     ("Retry uses the saved audio only. The clipboard and screenshot weren't saved.", "Réessayer utilise seulement l'enregistrement sauvegardé. Le texte du presse-papiers et la capture d'écran n'ont pas été enregistrés."),
     ("Could not retry: {}", "Impossible de réessayer : {}"),
+    ("OCR prompt", "Prompt OCR"),
 ];
