@@ -1381,7 +1381,6 @@ pub fn listen(
     Ok(())
 }
 
-
 fn cancel_programmatic_capture(
     active: ProgrammaticDictation,
     input: &DictationAudio,
