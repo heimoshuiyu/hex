@@ -11,6 +11,14 @@ impl DictationWorker {
             .take()
     }
 
+    pub(super) fn take_hotkey_ocr(&self) -> Option<crate::dictation::ocr_capture::OcrCapture> {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .ocr
+            .take()
+    }
+
     /// Like [`Self::transcribe`], for a microphone-loss salvage with no
     /// Finish tail to pair: it becomes the latest job without consuming one.
     pub(crate) fn transcribe_unpaired(

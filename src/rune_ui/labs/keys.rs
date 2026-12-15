@@ -140,5 +140,6 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::Translate => "lab-translate",
         Feature::ConsoleDictation => "lab-console-dictation",
         Feature::AnnotateConsole => "lab-annotate-console",
+        Feature::LocalOcr => "lab-local-ocr",
     }
 }

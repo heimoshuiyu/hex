@@ -328,6 +328,7 @@ pub(crate) fn run(
     let mut recording_flavour = crate::dictation::DictationFlavour::Normal;
     let mut recording_by_shortcut = false;
     let mut recording_remote = None;
+    let mut recording_ocr: Option<crate::dictation::ocr_capture::OcrCapture> = None;
     // Labs › Stop phrase: this capture's detector, fresh for every capture.
     let mut stop_phrase = crate::dictation::stop_phrase::Detector::new();
     let mut pending = 0_usize;
@@ -549,6 +550,7 @@ pub(crate) fn run(
             let Finishing {
                 release,
                 context,
+                ocr,
                 print,
                 flavour,
                 by_shortcut,
@@ -572,6 +574,7 @@ pub(crate) fn run(
                 by_shortcut,
                 &mut active_typing,
                 context,
+                ocr,
                 stop_phrase,
                 remote,
                 id,
@@ -762,6 +765,9 @@ pub(crate) fn run(
                     recording_by_shortcut = !command;
                     recording_remote =
                         crate::transcription::remote::RemoteCapture::start(&settings);
+                    recording_ocr = recording_remote.is_none().then(|| {
+                        crate::dictation::ocr_capture::OcrCapture::start_for_capture(false)
+                    });
                     // Labs › Stop phrase: a new capture listens for the phrase
                     // from its own words.
                     stop_phrase = crate::dictation::stop_phrase::Detector::new();
@@ -825,6 +831,7 @@ pub(crate) fn run(
                     start_pending = false;
                     pending_pressed = None;
                     recording_remote = None;
+                    recording_ocr = None;
                     typing::cancel(&mut active_typing);
                     if let Some(print) = print.take() {
                         print.send(PrintedTranscript::NoSpeech);
@@ -857,6 +864,7 @@ pub(crate) fn run(
                         finish_phrase,
                     );
                     finished.remote = recording_remote.take();
+                    finished.ocr = recording_ocr.take().unwrap_or_default();
                     finishing = Some(finished);
                 }
                 // One key: a tap starts and stops; held while recording, it
@@ -1080,6 +1088,7 @@ pub(crate) fn run(
                         service.lost(MICROPHONE_LOST);
                     } else if capture.is_recording() && finishing.is_none() {
                         recording_remote = None;
+                        recording_ocr = None;
                         capture.cancel();
                         typing::cancel(&mut active_typing);
                         feedback::retract_start();
@@ -1188,7 +1197,7 @@ pub(crate) fn run(
                         }
                     });
                     if let Some(rel) = pending_release.take() {
-                        finishing = Some(enter_finishing(
+                        let mut finished = enter_finishing(
                             &mut capture,
                             &settings,
                             &suppressor,
@@ -1197,7 +1206,9 @@ pub(crate) fn run(
                             recording_by_shortcut,
                             rel.print,
                             rel.stop_phrase,
-                        ));
+                        );
+                        finished.ocr = recording_ocr.take().unwrap_or_default();
+                        finishing = Some(finished);
                     }
                 }
                 last_captured_through = Some(captured_through);
@@ -1270,6 +1281,7 @@ pub(crate) fn run(
                     start_pending = false;
                     pending_pressed = None;
                     recording_remote = None;
+                    recording_ocr = None;
                     if let Some(rel) = pending_release.take() {
                         latest.end_finish();
                         if let Some(print) = rel.print {
@@ -1309,6 +1321,7 @@ pub(crate) fn run(
                         let reads_page =
                             crate::dictation::modes::uses_page(&settings.dictation_processing)
                                 || settings.labs.voice_prompt;
+                        recording_ocr = None;
                         let salvaged = match captured_through {
                             Some(through) => {
                                 let id = next_output_id;
@@ -1333,6 +1346,7 @@ pub(crate) fn run(
                                 // No audio worth keeping: drop the pinned
                                 // Console choice with the capture.
                                 recording_remote = None;
+                                recording_ocr = None;
                                 Salvaged::Nothing
                             }
                         };
@@ -1592,6 +1606,7 @@ mod tests {
             false,
             &mut None,
             Default::default(),
+            Default::default(),
             None,
             None,
             0,
@@ -1840,6 +1855,7 @@ mod tests {
             false,
             &mut None,
             Default::default(),
+            Default::default(),
             None,
             None,
             0,
@@ -2086,6 +2102,7 @@ mod tests {
             false,
             &mut None,
             Default::default(),
+            Default::default(),
             None,
             None,
             0,
@@ -2127,6 +2144,7 @@ mod tests {
             crate::dictation::DictationFlavour::Normal,
             false,
             &mut None,
+            Default::default(),
             Default::default(),
             None,
             None,

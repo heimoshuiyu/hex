@@ -596,6 +596,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: full Annotate screen captures use the OpenCode Console model and send annotated frames with the audio",
     ),
     key(
+        "labs.local_ocr",
+        Kind::Bool,
+        "Labs: read text from the focused window screenshot locally and add it as dictation context without sending the screenshot to Console",
+    ),
+    key(
         "labs.vocabulary_menu",
         Kind::Bool,
         "Labs: the menu bar's Vocabulary submenu lists the last five saved terms and offers \

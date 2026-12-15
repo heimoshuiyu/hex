@@ -39,6 +39,7 @@ mod hud_height;
 mod hungarian;
 mod labs;
 mod last_session;
+mod local_ocr;
 mod meet_app;
 mod meeting_audio_source;
 mod meeting_events;
@@ -405,6 +406,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(hide_unanswered_invites::TRANSLATIONS)
         .chain(translate_lab::TRANSLATIONS)
         .chain(remote_transcription::TRANSLATIONS)
+        .chain(local_ocr::TRANSLATIONS)
 }
 
 #[cfg(test)]

@@ -275,6 +275,7 @@ impl JobControl {
     }
 }
 
+mod hotkey;
 mod inference_worker;
 mod ordered;
 mod process_text;
@@ -319,6 +320,8 @@ struct WorkerState {
     started_by_shortcut: bool,
     /// The hotkey capture's Console choice and its own optional attachments.
     remote: Option<crate::transcription::remote::RemoteCapture>,
+    /// The hotkey capture's local OCR context, owned by this capture alone.
+    ocr: Option<crate::dictation::ocr_capture::OcrCapture>,
     /// The newest submitted user dictation and a tail cancel.
     latest: LatestJob,
 }
@@ -430,24 +433,6 @@ impl DictationWorker {
             remote_worker: Arc::new(Mutex::new(RemoteOwner::default())),
             history,
         }
-    }
-
-    /// Pins one hotkey capture's remote backend and optional context. A
-    /// programmatic capture owns its pin per job and never sets this slot.
-    pub fn begin_hotkey(&self, remote: Option<crate::transcription::remote::RemoteCapture>) {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remote = remote;
-    }
-
-    /// Drops the hotkey capture's pinned Console choice when its recording
-    /// is cancelled before submission.
-    pub fn cancel_hotkey(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remote = None;
     }
 
     /// Cancels the newest submitted user dictation, or marks the release tail
@@ -732,6 +717,10 @@ impl DictationWorker {
             remote
         });
         let local_inference = remote.is_none();
+        let mut capture_ocr = self.take_hotkey_ocr();
+        if !local_inference {
+            capture_ocr = None;
+        }
         let transcript: Box<dyn PendingTranscription> = match remote {
             // Waiting for the capture's attachments and submitting the
             // request belong to the inference stage, not the shortcut/hotkey
@@ -748,8 +737,10 @@ impl DictationWorker {
                     let transcriber = model
                         .activate(&selection)
                         .map_err(|error| error.to_string())?;
-                    crate::dictation::vocabulary::for_capture(&screen_terms, || {
-                        transcriber.transcribe_with_language(samples)
+                    crate::dictation::ocr_capture::with_ocr_prompt(capture_ocr.as_mut(), || {
+                        crate::dictation::vocabulary::for_capture(&screen_terms, || {
+                            transcriber.transcribe_with_language(samples)
+                        })
                     })
                     .map_err(|error| error.to_string())
                 });
