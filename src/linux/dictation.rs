@@ -2247,6 +2247,7 @@ mod tests {
 
         let result = output.deliver(
             text.to_string(),
+            None,
             OutputTarget::Paste,
             "en",
             Some(&mut paste),

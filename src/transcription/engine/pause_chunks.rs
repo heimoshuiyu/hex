@@ -623,6 +623,7 @@ impl Worker {
                 model: Some(finish.model),
                 text,
                 language: language(None),
+                ocr_prompt: None,
                 source: Source::Chunked,
                 finish_ms,
             }));
@@ -659,6 +660,7 @@ impl Worker {
                 model: super::model_id(model),
                 text,
                 language,
+                ocr_prompt: tail.ocr_prompt,
                 source: Source::Chunked,
                 finish_ms,
             }

@@ -1,8 +1,9 @@
 //! Local OCR context for one dictation capture.
 //!
 //! The quiet focused-window capture starts at the shortcut press so its OCR
-//! runs while the person speaks. The result is memory-only and belongs to this
-//! capture; failures and timeouts simply leave the dictation without a prompt.
+//! runs while the person speaks. The result belongs to this capture; failures
+//! and timeouts simply leave the dictation without a prompt. The text is kept
+//! in the owner-only logs and, when the transcription runs, on its History entry.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -43,31 +44,27 @@ impl OcrCapture {
                             (!text.is_empty()).then_some(text)
                         }
                         Err(error) => {
-                            tracing::debug!(%error, "local OCR did not read the window screenshot");
+                            tracing::warn!(%error, "local OCR did not read the window screenshot");
                             None
                         }
                     },
                     part => {
-                        tracing::debug!(
+                        tracing::info!(
                             screenshot_status = ?part.status(),
                             "local OCR skipped: no focused-window screenshot"
                         );
                         None
                     }
                 };
-                tracing::debug!(
+                tracing::info!(
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     chars = text.as_ref().map_or(0, |text| text.chars().count()),
                     "local OCR context finished"
                 );
-                // Screen text is private. Only an explicit HEX_OCR_DEBUG=1
-                // puts the recognized text in the owner-only logs.
-                if std::env::var("HEX_OCR_DEBUG").as_deref() == Ok("1") {
-                    match text.as_deref() {
-                        Some(text) => tracing::info!(ocr_text = %text, "local OCR text"),
-                        None => tracing::info!(ocr_text = "", "local OCR text"),
-                    }
-                }
+                tracing::info!(
+                    ocr_text = %text.as_deref().unwrap_or(""),
+                    "local OCR text"
+                );
                 if let Some(text) = text {
                     let _ = sender.send(text);
                 }
@@ -93,7 +90,11 @@ impl OcrCapture {
 
 /// Runs a transcription with this capture's OCR prompt (waiting at most
 /// [`OCR_WAIT_CAP`] if still in flight). Absence leaves the prompt unchanged.
-pub(crate) fn with_ocr_prompt<R>(ocr: Option<&mut OcrCapture>, work: impl FnOnce() -> R) -> R {
+/// The OCR text is passed to `work` so the caller can record it in History.
+pub(crate) fn with_ocr_prompt<R>(
+    ocr: Option<&mut OcrCapture>,
+    work: impl FnOnce(Option<&str>) -> R,
+) -> R {
     let prompt = ocr.and_then(|ocr| ocr.take_wait(OCR_WAIT_CAP));
-    crate::dictation::vocabulary::for_capture_prompt(prompt.as_deref(), work)
+    crate::dictation::vocabulary::for_capture_prompt(prompt.as_deref(), || work(prompt.as_deref()))
 }

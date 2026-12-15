@@ -400,6 +400,7 @@ pub(super) fn fixture() -> HistoryPane {
         kind: HistoryKind::Dictation,
         raw_text: String::new(),
         final_text: String::new(),
+        ocr_prompt: None,
         application: None,
         processing: None,
         audio_ms: 8_400,

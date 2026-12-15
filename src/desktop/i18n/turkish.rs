@@ -1491,4 +1491,5 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Search sessions…", "Oturumlarda ara…"),
     ("Retry uses the saved audio only. The clipboard and screenshot weren't saved.", "Yeniden deneme yalnızca kaydedilen sesi kullanır. Pano metni ve ekran görüntüsü kaydedilmedi."),
     ("Could not retry: {}", "Yeniden denenemedi: {}"),
+    ("OCR prompt", "OCR istemi"),
 ];
