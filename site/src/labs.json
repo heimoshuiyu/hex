@@ -1348,6 +1348,19 @@
       ],
       "summary": "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model",
       "title": "OpenCode Console dictation"
+    },
+    {
+      "added": "2026-12-15",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "local-ocr",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Read text from the focused window screenshot with local OCR and add it as dictation context without sending the screenshot to Console",
+      "title": "Read text from screen"
     }
   ]
 }

@@ -738,6 +738,31 @@ impl TranscriptionEngine {
         )
     }
 
+    /// Like `finish`, carrying one capture's local OCR text into the prompt.
+    #[cfg(not(target_os = "macos"))]
+    pub fn finish_with_ocr(
+        &self,
+        stream: Option<LiveStream>,
+        pause_chunks: Option<PauseChunks>,
+        clip: Vec<f32>,
+        mut ocr: crate::dictation::ocr_capture::OcrCapture,
+    ) -> Result<PendingTranscript> {
+        self.finish_with_chunks(
+            stream,
+            pause_chunks,
+            clip,
+            Box::new(move |model, clip| {
+                crate::dictation::ocr_capture::with_ocr_prompt(Some(&mut ocr), || {
+                    let clip =
+                        padded_whole_clip(clip, crate::labs::skip_pauses(), Some(model.model_id()));
+                    model
+                        .transcribe_with_language(&clip)
+                        .map_err(|error| format!("{error:#}"))
+                })
+            }),
+        )
+    }
+
     /// Like `finish`, with the caller's offline transcription of the clip.
     #[cfg(test)]
     pub fn finish_with(

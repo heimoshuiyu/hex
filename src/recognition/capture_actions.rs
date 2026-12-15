@@ -62,6 +62,8 @@ pub(super) fn handle_hotkey_action(
                 )
             });
             dictation.set_hotkey_remote(remote.is_some());
+            let ocr =
+                crate::dictation::ocr_capture::OcrCapture::start_for_capture(remote.is_some());
             let accepted = start_with_hud(indicator, || dictation.start(action_at));
             if !matches!(accepted, Ok(true)) {
                 crate::screenshots::narration::ended();
@@ -74,7 +76,7 @@ pub(super) fn handle_hotkey_action(
             if replaced != CancelOutcome::Nothing {
                 tracing::info!(?replaced, "replaced the previous dictation");
             }
-            worker.begin_hotkey(remote);
+            worker.begin_hotkey(remote, ocr);
             // This capture remembers the press it started from. The latch
             // clears once the stream is back, but this capture still owes
             // the tone its cold press deferred.
