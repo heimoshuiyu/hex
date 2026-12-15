@@ -956,6 +956,10 @@ support this lab.
   another channel than the build's offers that channel's current release
   ("Switch to Stable 2.3.1" in the window); Hex installs it only once you
   confirm there. Versions are never compared.
+- With Labs › OpenCode Console annotations (`labs.annotate_console`, off by
+  default), full Annotate captures (including replay) use the OpenCode Console
+  model chosen in General and send annotated frames as image context;
+  Screenshots clips and phone captures stay local.
 - Annotate exposes `capture.*` keys:
   `capture.enabled`, `capture.hotkey` (default `option+shift+s`),
   `capture.replay_hotkey` (reopen the last capture's capsule),

@@ -1044,6 +1044,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::CopyCaptureZip, Some(&FOLDER)));
         rows.push(row(Feature::AnnotateAgentTools, Some(&TERMINAL)));
         rows.push(row(Feature::AnnotateAgentInstall, Some(&TERMINAL)));
+        rows.push(row(Feature::AnnotateConsole, Some(&GLOBE)));
         rows.push(row(
             Feature::AnnotateLastSession,
             Some(Pane::Annotate.icon()),

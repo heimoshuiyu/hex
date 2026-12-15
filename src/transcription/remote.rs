@@ -293,7 +293,7 @@ impl RemoteCapture {
 
 /// A saved reasoning effort as the request sends it: trimmed, non-empty, and
 /// never the catalog's "default" pseudo-choice, which means no key at all.
-fn chosen_variant(variant: &str) -> Option<String> {
+pub(crate) fn chosen_variant(variant: &str) -> Option<String> {
     let variant = variant.trim();
     (!variant.is_empty() && !variant.eq_ignore_ascii_case("default")).then(|| variant.to_owned())
 }

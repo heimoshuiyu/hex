@@ -23,6 +23,7 @@ impl Feature {
                     | Self::AnnotateLastSession
                     | Self::AnnotateRepeatSend
                     | Self::AnnotateArrowSuggestions
+                    | Self::AnnotateConsole
                     | Self::ScreenshotAutoClose
                     | Self::UnifiedCapture
             )

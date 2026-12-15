@@ -146,6 +146,10 @@ impl Policy {
         {
             return Some(lock);
         }
+        if feature == crate::labs::Feature::AnnotateConsole && self.locks(Lock::OpenCodeProcessing)
+        {
+            return Some(Lock::OpenCodeProcessing);
+        }
         self.locks(Lock::Labs).then_some(Lock::Labs)
     }
 

@@ -479,6 +479,10 @@ pub struct LabsSettings {
     /// listener dictations may use the signed-in Console model (every OS;
     /// Labs › OpenCode Console dictation).
     pub console_dictation: bool,
+    /// Full Annotate screen captures use the signed-in OpenCode Console
+    /// model and send annotated frames with the audio (every OS;
+    /// Labs › OpenCode Console annotations).
+    pub annotate_console: bool,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -822,6 +826,7 @@ impl Default for LabsSettings {
             translate: false,
             auto_languages: Vec::new(),
             console_dictation: false,
+            annotate_console: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

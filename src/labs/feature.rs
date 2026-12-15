@@ -298,6 +298,7 @@ define_features! {
     MeetingExcludeDictation => labs(meeting_exclude_dictation), "meeting-exclude-dictation", Meetings, Everyone, MACOS, 20261214;
     Translate => labs(translate), "translate", Output, Dev, MACOS, 20261214, extra: ["translate_hotkey", "translate_target", "translate_speak"];
     ConsoleDictation => labs(console_dictation), "console-dictation", Models, Everyone, EVERY, 20261214;
+    AnnotateConsole => labs(annotate_console), "annotate-console", Annotate, Everyone, EVERY, 20261215;
 }
 
 impl Feature {

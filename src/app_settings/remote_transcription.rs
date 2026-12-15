@@ -4,12 +4,10 @@
 //! settings: only the selected backend, provider, model, and reasoning
 //! variant IDs are saved here.
 
-#[cfg(target_os = "macos")]
 use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(target_os = "macos")]
 static RUNTIME: OnceLock<RwLock<(bool, RemoteTranscriptionSettings)>> = OnceLock::new();
 
 /// Whether Labs › OpenCode Console dictation is enabled for `settings`
@@ -27,13 +25,28 @@ pub fn console_dictation_available(settings: &super::AppSettings) -> bool {
     console_dictation_available_under(settings, crate::policy::Policy::current())
 }
 
+/// Whether Labs › OpenCode Console annotations is enabled for `settings`
+/// under `policy`, including its DisableOpenCodeProcessing lock.
+pub(crate) fn annotate_console_available_under(
+    settings: &super::AppSettings,
+    policy: crate::policy::Policy,
+) -> bool {
+    crate::labs::Feature::AnnotateConsole.enabled_under(settings, policy)
+        && !policy.locks(crate::policy::Lock::OpenCodeProcessing)
+}
+
+/// Whether Labs › OpenCode Console annotations is enabled for `settings` in
+/// this build, OS, and managed policy.
+pub fn annotate_console_available(settings: &super::AppSettings) -> bool {
+    annotate_console_available_under(settings, crate::policy::Policy::current())
+}
+
 /// Whether this settings snapshot sends hotkey dictations to Console.
 pub fn remote_transcription_enabled(settings: &super::AppSettings) -> bool {
     console_dictation_available(settings)
         && settings.remote_transcription.backend == RemoteTranscriptionBackend::Console
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn apply_runtime(settings: &super::AppSettings) {
     *RUNTIME
         .get_or_init(|| RwLock::new((false, RemoteTranscriptionSettings::default())))
@@ -44,7 +57,6 @@ pub(crate) fn apply_runtime(settings: &super::AppSettings) {
     );
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn runtime() -> (bool, RemoteTranscriptionSettings) {
     RUNTIME
         .get_or_init(|| RwLock::new((false, RemoteTranscriptionSettings::default())))
@@ -53,9 +65,15 @@ pub(crate) fn runtime() -> (bool, RemoteTranscriptionSettings) {
         .clone()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn runtime_enabled() -> bool {
     runtime().0
+}
+
+/// The saved Console model, provider, and variant at the latest settings
+/// snapshot, for capture paths that use the same choice as dictation.
+pub(crate) fn runtime_console() -> ConsoleTranscriptionSettings {
+    runtime().1.console
 }
 
 /// The speech source selected in General's model picker.
@@ -170,6 +188,32 @@ mod tests {
         let labs_lock = crate::policy::Policy::default().with(crate::policy::Lock::Labs);
         assert!(!console_dictation_available_under(&settings, opencode_lock));
         assert!(!console_dictation_available_under(&settings, labs_lock));
+    }
+
+    #[test]
+    fn annotate_console_is_opt_in_and_projects_local_under_managed_locks() {
+        let mut settings = crate::app_settings::AppSettings::default();
+        assert!(!annotate_console_available(&settings));
+        settings.labs.annotate_console = true;
+        assert!(annotate_console_available(&settings));
+        let opencode_lock =
+            crate::policy::Policy::default().with(crate::policy::Lock::OpenCodeProcessing);
+        let annotate_lock = crate::policy::Policy::default().with(crate::policy::Lock::Annotate);
+        let labs_lock = crate::policy::Policy::default().with(crate::policy::Lock::Labs);
+        assert!(!annotate_console_available_under(&settings, opencode_lock));
+        assert!(!annotate_console_available_under(&settings, annotate_lock));
+        assert!(!annotate_console_available_under(&settings, labs_lock));
+        // A lock never rewrites the saved switch or the local transcriber choice.
+        settings.capture.transcriber = crate::app_settings::CaptureTranscriber::Apple;
+        let mut enforced = settings.clone();
+        annotate_lock.enforce(&mut enforced);
+        assert!(!enforced.labs.annotate_console);
+        assert_eq!(
+            enforced.capture.transcriber,
+            crate::app_settings::CaptureTranscriber::Apple
+        );
+        annotate_lock.keep_saved(&mut enforced, &settings);
+        assert!(enforced.labs.annotate_console);
     }
 
     #[test]
