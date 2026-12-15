@@ -2,18 +2,15 @@
 //!
 //! The quiet focused-window capture starts at the shortcut press so its OCR
 //! runs while the person speaks. The result belongs to this capture; failures
-//! and timeouts simply leave the dictation without a prompt. The text is kept
-//! in the owner-only logs and, when the transcription runs, on its History entry.
+//! simply leave the dictation without a prompt. The text is kept in the
+//! owner-only logs and, when the transcription runs, on its History entry.
+//! The inference task waits for this capture's OCR read before transcribing.
 
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Instant;
 
 use crate::dictation::attachment::{ContextPart, capture_window_image};
 use crate::dictation::ocr;
-
-/// The local transcription waits at most this long for a capture's OCR text
-/// inside its inference task, never on the audio or hotkey path.
-pub(crate) const OCR_WAIT_CAP: Duration = Duration::from_millis(1500);
 
 /// One capture's in-flight local OCR read.
 #[derive(Default)]
@@ -77,24 +74,24 @@ impl OcrCapture {
         }
     }
 
-    /// Takes this capture's OCR text, waiting up to `wait` for a read that is
-    /// still running. Called on the inference worker, not the hotkey path.
-    pub(crate) fn take_wait(&mut self, wait: Duration) -> Option<String> {
+    /// Takes this capture's OCR text, waiting for the background read to
+    /// finish. Called on the inference worker, never the hotkey path.
+    pub(crate) fn take(&mut self) -> Option<String> {
         let read = self.read.take()?;
-        match read.recv_timeout(wait) {
+        match read.recv() {
             Ok(text) if !text.trim().is_empty() => Some(text),
-            Ok(_) | Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => None,
+            Ok(_) | Err(_) => None,
         }
     }
 }
 
-/// Runs a transcription with this capture's OCR prompt (waiting at most
-/// [`OCR_WAIT_CAP`] if still in flight). Absence leaves the prompt unchanged.
+/// Runs a transcription with this capture's OCR prompt, waiting for the
+/// capture's OCR read to finish first. Absence leaves the prompt unchanged.
 /// The OCR text is passed to `work` so the caller can record it in History.
 pub(crate) fn with_ocr_prompt<R>(
     ocr: Option<&mut OcrCapture>,
     work: impl FnOnce(Option<&str>) -> R,
 ) -> R {
-    let prompt = ocr.and_then(|ocr| ocr.take_wait(OCR_WAIT_CAP));
+    let prompt = ocr.and_then(|ocr| ocr.take());
     crate::dictation::vocabulary::for_capture_prompt(prompt.as_deref(), || work(prompt.as_deref()))
 }
