@@ -136,6 +136,7 @@ impl Feature {
             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
             Self::Translate => "Translate",
             Self::ConsoleDictation => "OpenCode Console dictation",
+            Self::AnnotateConsole => "OpenCode Console annotations",
         }
     }
 
@@ -516,6 +517,9 @@ impl Feature {
             Self::Translate => "Translate your speech into another language.",
             Self::ConsoleDictation => {
                 "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model"
+            },
+            Self::AnnotateConsole => {
+                "Transcribe annotated screen recordings with a signed-in Console model and send your annotated frames with the audio"
             },
         }
     }

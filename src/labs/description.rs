@@ -385,6 +385,9 @@ impl Feature {
             Self::ConsoleDictation => {
                 "Add OpenCode Console as a speech model source in General's picker (every OS). Turning it off returns dictation to your local model without erasing your saved Console choice or sign-in; turning it back on restores it"
             },
+            Self::AnnotateConsole => {
+                "Transcribe full Annotate screen recordings with the OpenCode Console model chosen under General's speech model, sending the narration audio and annotated frames with your ink as image context (every OS). The model must accept images. Screenshots clips and phone captures stay local. Turning it off returns Annotate to its local transcriber without erasing your saved Console choice or sign-in"
+            },
         }
     }
 }

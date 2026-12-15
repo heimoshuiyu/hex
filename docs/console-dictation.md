@@ -5,15 +5,18 @@ OpenCode Console dictation lives behind **Labs › OpenCode Console dictation**
 off by default). While enabled, it adds an **OpenCode Console** card to
 General's Speech model picker and sends listener dictation (a shortcut,
 `hex dictation`, or the local API's `/dictations`) to the signed-in Console
-model while Meetings, Annotate, the read-only local APIs (`/streams` and
-`/transcriptions`), and local model preparation stay local.
+model while Meetings, Annotate (unless Labs › OpenCode Console annotations is
+also on), the read-only local APIs (`/streams` and `/transcriptions`), and
+local model preparation stay local.
 
 While **Labs › OpenCode Console dictation** is off (the default):
 - General's Speech model picker hides the Console card and macOS's menu bar
   hides the Console row and its separator.
 - Hex never constructs `console::shared()`, reads the Console session file,
   starts Console login/catalog workers, or starts a Console `RemoteWorker` for
-  dictation or History Retry.
+  dictation or History Retry, except when Labs › OpenCode Console annotations
+  is on for a full Annotate capture (which uses the saved Console model but
+  leaves dictation, its card and menu row, and local model preparation local).
 - Turning the Lab off while `remote_transcription.backend` is `console` does not
   rewrite `remote_transcription.backend`, model, variant, context switches, or
   the Console session file. Dictation projects back to the retained local model,
@@ -336,14 +339,33 @@ here.
 ## Isolation From Annotate, Meetings, and Local Models
 
 Choosing OpenCode Console in General's Speech model picker does not reroute
-Annotate narration: Annotate always uses the local speech engine. Console's
-separate optional frontmost-window attachment uses a quiet ScreenCaptureKit
-read on macOS, the approved Linux X11, Sway 1.12+/river/wayfire/labwc, and KDE
-backends, or Windows.Graphics.Capture; it is one dictation's context, never an
-Annotate recording. Annotate captures keep their own audio sink and
-transcription path. Meetings and the read-only local APIs (`/streams`,
-`/transcriptions`) likewise never use the Console backend; only `/dictations`
-follows the card.
+Annotate narration by itself: Annotate uses its local speech engine unless
+**Labs › OpenCode Console annotations** (`labs.annotate_console`, off by
+default) is also on. That lab applies only to full Annotate screen captures
+(including replay): each non-silent `<=30 s` audio piece is sent to the
+OpenCode Console model chosen in General's speech model picker along with one
+image of the annotated frames for that time window. The image carries the
+screen background and the user's ink, pins, lasers, and click marks, cropped
+like the saved keyframes; multiple frames in one piece are composed into a
+contact sheet. The model must accept images. Console answers text only, so
+Annotate's word times are estimated, spoken-cue keyframes are not cut from
+them, and the transcript records source `remote` with the wire model. No
+annotated frame, model, session, or login is an explicit failure, never a
+silent fallback to local inference; the bundle still saves with a missing
+transcript. Screenshots clips and phone narration stay local. Turning the lab
+off returns Annotate to its saved local transcriber and preserves saved
+Console choices.
+
+Sign in and choose the Console model through General's Console card, which
+Labs › OpenCode Console dictation gates; `labs.annotate_console` shares that
+saved model choice.
+
+Console's separate optional frontmost-window attachment uses a quiet
+ScreenCaptureKit read on macOS, the approved Linux X11, Sway
+1.12+/river/wayfire/labwc, and KDE backends, or Windows.Graphics.Capture; it
+is one dictation's context, never an Annotate recording. Meetings and the
+read-only local APIs (`/streams`, `/transcriptions`) likewise never use the
+Console backend; only `/dictations` follows the card.
 
 With Console selected, listener start does not require a local model and the
 local engine starts parked; hotkey model preparation and reload stay out of
@@ -378,7 +400,9 @@ writer.
 ## Settings and Control Surface
 
 General's Console card persists `labs.console_dictation` (the Labs opt-in
-switch, off by default) alongside `remote_transcription.backend`,
+switch, off by default), and Annotate's Console path is gated separately by
+`labs.annotate_console` (also off by default, sharing the saved Console model
+choice from General), alongside `remote_transcription.backend`,
 `remote_transcription.console.provider_key`,
 `remote_transcription.console.model_id`,
 `remote_transcription.console.variant`,
@@ -400,3 +424,8 @@ context switches stay preserved on disk),
 `hex settings set labs.console_dictation on` and
 `hex settings set remote_transcription.backend console` are refused as
 `managed`, and leaving Console for Local stays allowed.
+
+`labs.annotate_console` is locked by `DisableAnnotate`, `DisableLabs`, or
+`DisableOpenCodeProcessing`: the switch projects off in memory while its saved
+value and the local `capture.transcriber` choice stay on disk, and
+`hex settings set labs.annotate_console on` is refused as `managed`.

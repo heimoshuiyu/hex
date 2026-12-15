@@ -591,6 +591,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: show the OpenCode Console card in General's speech model picker and allow Console dictation",
     ),
     key(
+        "labs.annotate_console",
+        Kind::Bool,
+        "Labs: full Annotate screen captures use the OpenCode Console model and send annotated frames with the audio",
+    ),
+    key(
         "labs.vocabulary_menu",
         Kind::Bool,
         "Labs: the menu bar's Vocabulary submenu lists the last five saved terms and offers \

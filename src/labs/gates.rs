@@ -763,6 +763,22 @@ pub(crate) fn console_dictation_under(policy: crate::policy::Policy) -> bool {
     feature_on(Feature::ConsoleDictation) && policy.labs_lock(Feature::ConsoleDictation).is_none()
 }
 
+/// Labs › OpenCode Console annotations: full Annotate screen captures use the
+/// chosen OpenCode Console model and send annotated frames with the audio
+/// (every OS). An organization's DisableOpenCodeProcessing, DisableAnnotate,
+/// or DisableLabs lock reads as off.
+pub fn annotate_console() -> bool {
+    annotate_console_under(crate::policy::Policy::current())
+}
+
+/// [`annotate_console`] under an explicit policy, so its managed locks are
+/// read where the gate is tested.
+pub(crate) fn annotate_console_under(policy: crate::policy::Policy) -> bool {
+    feature_on(Feature::AnnotateConsole)
+        && policy.labs_lock(Feature::AnnotateConsole).is_none()
+        && !policy.locks(crate::policy::Lock::OpenCodeProcessing)
+}
+
 /// The words that start a voice prompt (read as each dictation's processing
 /// starts, only while [`voice_prompt`] is on).
 pub fn voice_prompt_phrase() -> String {
