@@ -588,12 +588,14 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.console_dictation",
         Kind::Bool,
-        "Labs: show the OpenCode Console card in General's speech model picker and allow Console dictation",
+        "Labs: OpenCode Console for dictation and annotated screen recordings; shows the Console card in \
+         General's speech model picker and allows Console dictation",
     ),
     key(
         "labs.annotate_console",
         Kind::Bool,
-        "Labs: full Annotate screen captures use the OpenCode Console model and send annotated frames with the audio",
+        "Labs: secondary switch inside OpenCode Console; full Annotate screen captures use the OpenCode \
+         Console model and send annotated frames with the audio",
     ),
     key(
         "labs.local_ocr",

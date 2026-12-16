@@ -5484,9 +5484,9 @@ fn console_history_retry_is_blocked_with_lab_off_and_restored_with_lab_on() {
 
     let shown = texts(&rt);
     assert!(
-        shown.iter().any(
-            |text| text == "Turn on Labs › OpenCode Console dictation to retry this recording."
-        ),
+        shown
+            .iter()
+            .any(|text| text == "Turn on Labs › OpenCode Console to retry this recording."),
         "missing Lab hint: {shown:?}"
     );
     tap(&mut rt, "history-retry");
@@ -5511,9 +5511,9 @@ fn console_history_retry_is_blocked_with_lab_off_and_restored_with_lab_on() {
     rt.invalidate();
     settle(&mut rt);
     assert!(
-        !texts(&rt).iter().any(
-            |text| text == "Turn on Labs › OpenCode Console dictation to retry this recording."
-        ),
+        !texts(&rt)
+            .iter()
+            .any(|text| text == "Turn on Labs › OpenCode Console to retry this recording."),
         "Local recovery entry must not show Console Lab hint"
     );
 

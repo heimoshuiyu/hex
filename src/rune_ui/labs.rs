@@ -8,6 +8,7 @@
 
 mod backup_microphone;
 mod clipboard_phrase;
+mod console;
 mod group;
 #[cfg(target_os = "macos")]
 mod hud_height;
@@ -745,7 +746,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::OnlyMyLanguages, Some(&LANGUAGES)));
     // Every OS's settings views can draw their rows in the new groups.
     rows.push(row(Feature::NewSettingsWindow, Some(&PANEL)));
-    // General's speech model picker offers an OpenCode Console card.
+    // General's speech model picker offers an OpenCode Console card, with
+    // annotations as its secondary switch.
     rows.push(row(Feature::ConsoleDictation, Some(&GLOBE)));
     // Every OS's paster can leave a dictation on the clipboard; only macOS's
     // and Windows' can skip the paste.
@@ -1047,7 +1049,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::CopyCaptureZip, Some(&FOLDER)));
         rows.push(row(Feature::AnnotateAgentTools, Some(&TERMINAL)));
         rows.push(row(Feature::AnnotateAgentInstall, Some(&TERMINAL)));
-        rows.push(row(Feature::AnnotateConsole, Some(&GLOBE)));
         rows.push(row(
             Feature::AnnotateLastSession,
             Some(Pane::Annotate.icon()),
@@ -1193,6 +1194,7 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
         ),
         Lab::Feature(Feature::YoloMode) => Some(yolo_mode::body(ui, p, layer)),
         Lab::Feature(Feature::BackupMicrophone) => Some(backup_microphone::body(ui, p, layer)),
+        Lab::Feature(Feature::ConsoleDictation) => Some(console::body(ui, p)),
         Lab::Feature(Feature::CapsLockDictation) => Some(
             row()
                 .key("caps-lock-light-row")

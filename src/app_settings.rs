@@ -486,6 +486,7 @@ const MIGRATIONS: &[&str] = &[
     SCREENSHOT_TIMER_DEFAULT_MIGRATION,
     SCREENSHOT_FREEZE_MIGRATION,
     labs::SIDEBAR_SEARCH_MERGE_MIGRATION,
+    labs::ANNOTATE_CONSOLE_MERGE_MIGRATION,
 ];
 /// Scrawl's settings were read into `capture` once. Left out of
 /// `MIGRATIONS` so new settings import them too.
@@ -1070,6 +1071,7 @@ impl AppSettings {
         self.migrate_meeting_labs();
         self.migrate_yearly_stats_lab();
         self.migrate_sidebar_search_lab();
+        self.migrate_annotate_console_lab();
         #[cfg(hex_capture)]
         if !self.has_migration(ANNOTATE_DEFAULT_MIGRATION) {
             self.capture.enabled = true;
@@ -1797,6 +1799,39 @@ mod tests {
         assert!(!settings.labs.history_stats);
         assert!(settings.labs.yearly_stats.is_none());
         assert!(AppSettings::default().has_migration(labs::YEARLY_STATS_MERGE_MIGRATION));
+    }
+
+    /// The retired OpenCode Console annotations top-level lab is a
+    /// secondary switch inside OpenCode Console now: a saved annotations
+    /// switch turns the merged lab on once, and a later choice sticks.
+    #[test]
+    fn retired_annotate_console_becomes_console_dictation_once() {
+        let migrated = |json: &str| {
+            let mut settings: AppSettings = serde_json::from_str(json).unwrap();
+            settings.apply_one_time_migrations_with(|_| true);
+            assert!(settings.has_migration(labs::ANNOTATE_CONSOLE_MERGE_MIGRATION));
+            settings.labs
+        };
+        let annotations = migrated(r#"{"labs":{"annotate_console":true}}"#);
+        assert!(annotations.console_dictation);
+        assert!(annotations.annotate_console);
+        let off = migrated(r#"{"labs":{"annotate_console":false}}"#);
+        assert!(!off.console_dictation);
+        assert!(!off.annotate_console);
+        let dictation_only = migrated(r#"{"labs":{"console_dictation":true}}"#);
+        assert!(dictation_only.console_dictation);
+        assert!(!dictation_only.annotate_console);
+        assert!(!migrated("{}").console_dictation);
+
+        // A later choice turning the merged lab off sticks.
+        let mut settings: AppSettings = serde_json::from_str(
+            r#"{"labs":{"console_dictation":false,"annotate_console":true},"migrations":["annotate-console-merge"]}"#,
+        )
+        .unwrap();
+        settings.apply_one_time_migrations_with(|_| true);
+        assert!(!settings.labs.console_dictation);
+        assert!(settings.labs.annotate_console);
+        assert!(AppSettings::default().has_migration(labs::ANNOTATE_CONSOLE_MERGE_MIGRATION));
     }
 
     #[test]

@@ -1,31 +1,33 @@
-# OpenCode Console dictation
+# OpenCode Console
 
-OpenCode Console dictation lives behind **Labs › OpenCode Console dictation**
+OpenCode Console lives behind **Labs › OpenCode Console**
 (`labs.console_dictation`, CLI name `console-dictation`, Models group, every OS,
-off by default). While enabled, it adds an **OpenCode Console** card to
-General's Speech model picker and sends listener dictation (a shortcut,
-`hex dictation`, or the local API's `/dictations`) to the signed-in Console
-model while Meetings, Annotate (unless Labs › OpenCode Console annotations is
+off by default). The merged Lab covers General's **OpenCode Console** card and
+sign-in/model choices, Console dictation, and History Retry; when enabled, it
+adds an **OpenCode Console** card to General's Speech model picker and sends
+listener dictation (a shortcut, `hex dictation`, or the local API's
+`/dictations`) to the signed-in Console model while Meetings, Annotate (unless
+the secondary **OpenCode Console annotations** switch inside the same card is
 also on), the read-only local APIs (`/streams` and `/transcriptions`), and
-local model preparation stay local.
+local model preparation stay local. Annotations is a secondary switch inside
+the Lab's card (`labs.annotate_console`, off by default).
 
-While **Labs › OpenCode Console dictation** is off (the default):
+While **Labs › OpenCode Console** is off (the default):
 - General's Speech model picker hides the Console card and macOS's menu bar
   hides the Console row and its separator.
 - Hex never constructs `console::shared()`, reads the Console session file,
   starts Console login/catalog workers, or starts a Console `RemoteWorker` for
-  dictation or History Retry, except when Labs › OpenCode Console annotations
-  is on for a full Annotate capture (which uses the saved Console model but
-  leaves dictation, its card and menu row, and local model preparation local).
+  dictation, History Retry, or a full Annotate capture; annotations also require
+  the merged Lab on as well as the secondary switch.
 - Turning the Lab off while `remote_transcription.backend` is `console` does not
-  rewrite `remote_transcription.backend`, model, variant, context switches, or
-  the Console session file. Dictation projects back to the retained local model,
-  automatic keyboard/app model switching resumes, and any in-flight Console
-  login/catalog poll is cancelled. Turning the Lab back on restores Console
-  dictation with the saved choices intact.
+  rewrite `remote_transcription.backend`, model, variant, context switches,
+  `labs.annotate_console`, or the Console session file. Dictation projects back
+  to the retained local model, automatic keyboard/app model switching resumes,
+  and any in-flight Console login/catalog poll is cancelled. Turning the Lab
+  back on restores Console dictation with the saved choices intact.
 - Saved Console History recovery entries and their pinned retry metadata remain
   readable, while Console Retry is disabled with a hint to enable **Labs ›
-  OpenCode Console dictation**; Local recovery Retry keeps working.
+  OpenCode Console**; Local recovery Retry keeps working.
 
 While the Lab is on, General's Speech model picker includes an **OpenCode
 Console** card alongside the local cards. While Local is selected the card is a
@@ -299,6 +301,11 @@ work cannot inflate it; Linux and Windows keep their single output worker's
 baseline timing.
 
 Checks: `console_dictation_requires_the_lab_and_preserves_saved_choices_across_toggles`,
+`console_dictation_owns_the_annotations_companion_key_and_merged_title`,
+`annotate_console_gate_requires_both_switches`,
+`annotate_console_is_opt_in_and_projects_local_under_managed_locks`,
+`retired_annotate_console_becomes_console_dictation_once`,
+`console_annotations_switch_sits_inside_the_console_lab`,
 `the_console_card_selects_remote_and_a_local_card_selects_local`,
 `hotwords_context_part_is_exact_and_off_or_empty_keeps_the_body_bytes`,
 `hotkey_hotwords_are_pinned_canonical_only_and_ignore_later_settings`,
@@ -340,8 +347,9 @@ here.
 
 Choosing OpenCode Console in General's Speech model picker does not reroute
 Annotate narration by itself: Annotate uses its local speech engine unless
-**Labs › OpenCode Console annotations** (`labs.annotate_console`, off by
-default) is also on. That lab applies only to full Annotate screen captures
+**OpenCode Console annotations** (`labs.annotate_console`, the secondary
+switch inside Labs › OpenCode Console, off by default) is also on alongside the
+merged Lab. That switch applies only to full Annotate screen captures
 (including replay): each non-silent `<=30 s` audio piece is sent to the
 OpenCode Console model chosen in General's speech model picker along with one
 image of the annotated frames for that time window. The image carries the
@@ -352,13 +360,14 @@ Annotate's word times are estimated, spoken-cue keyframes are not cut from
 them, and the transcript records source `remote` with the wire model. No
 annotated frame, model, session, or login is an explicit failure, never a
 silent fallback to local inference; the bundle still saves with a missing
-transcript. Screenshots clips and phone narration stay local. Turning the lab
-off returns Annotate to its saved local transcriber and preserves saved
-Console choices.
+transcript. Screenshots clips and phone narration stay local. Turning the
+secondary annotations switch off returns Annotate to its saved local
+transcriber and preserves saved Console choices; turning the whole Lab off
+does the same while cancelling Console dictation.
 
 Sign in and choose the Console model through General's Console card, which
-Labs › OpenCode Console dictation gates; `labs.annotate_console` shares that
-saved model choice.
+the merged Labs › OpenCode Console Lab gates; `labs.annotate_console` shares
+that saved model choice and requires `labs.console_dictation` to be on.
 
 Console's separate optional frontmost-window attachment uses a quiet
 ScreenCaptureKit read on macOS, the approved Linux X11, Sway
@@ -399,33 +408,45 @@ writer.
 
 ## Settings and Control Surface
 
-General's Console card persists `labs.console_dictation` (the Labs opt-in
-switch, off by default), and Annotate's Console path is gated separately by
-`labs.annotate_console` (also off by default, sharing the saved Console model
-choice from General), alongside `remote_transcription.backend`,
+General's Console card persists `labs.console_dictation` (the merged
+**OpenCode Console** Labs opt-in switch, Models group, off by default), and
+`labs.annotate_console` is the card's secondary **OpenCode Console
+annotations** switch (off by default, requiring `labs.console_dictation` to be
+on and sharing the saved Console model choice from General), alongside
+`remote_transcription.backend`,
 `remote_transcription.console.provider_key`,
 `remote_transcription.console.model_id`,
 `remote_transcription.console.variant`,
 `remote_transcription.include_screenshot`,
 `remote_transcription.include_clipboard`, and
 `remote_transcription.include_hotwords` in the ordinary settings registry.
-The backend records which General card is selected and defaults to Local; the
-variant is empty for the model's Default; all three context switches default
-to off. `remote_transcription.include_hotwords` is also a boolean CLI/control
-key; turning Labs › OpenCode Console dictation off and on preserves it, and
-the Local backend ignores all three Console context switches. Console tokens, device codes, login state, catalog data, and session JSON
-are deliberately not settings keys or `/control` fields, and there is no CLI
-free-form Console URL or API-key setting.
+Both persisted booleans keep their names, so existing settings files load
+directly. The one-time `annotate-console-merge` migration sets
+`labs.console_dictation` on once when an older file only turned
+`labs.annotate_console` on, and records its migration ID so a later choice to
+turn the merged Lab off sticks. The backend records which General card is
+selected and defaults to Local; the variant is empty for the model's Default;
+all three context switches default to off.
+`remote_transcription.include_hotwords` is also a boolean CLI/control key;
+turning Labs › OpenCode Console off and on preserves it, and the Local backend
+ignores all three Console context switches. Console tokens, device codes, login
+state, catalog data, and session JSON are deliberately not settings keys or
+`/control` fields, and there is no CLI free-form Console URL or API-key
+setting.
 
-An organization's `DisableOpenCodeProcessing` or `DisableLabs` lock covers
-Console dictation: `labs.console_dictation` is forced off in memory (while the
-saved switch, `remote_transcription.backend`, provider/model/variant, and all
-context switches stay preserved on disk),
+An organization's `DisableOpenCodeProcessing` or `DisableLabs` lock closes
+the whole OpenCode Console Lab: `labs.console_dictation` is forced off in
+memory, and the secondary `labs.annotate_console` switch is also forced off in
+memory (while the saved switches, `remote_transcription.backend`,
+provider/model/variant, and all context switches stay preserved on disk).
 `hex settings set labs.console_dictation on` and
 `hex settings set remote_transcription.backend console` are refused as
 `managed`, and leaving Console for Local stays allowed.
 
-`labs.annotate_console` is locked by `DisableAnnotate`, `DisableLabs`, or
-`DisableOpenCodeProcessing`: the switch projects off in memory while its saved
-value and the local `capture.transcriber` choice stay on disk, and
-`hex settings set labs.annotate_console on` is refused as `managed`.
+`DisableAnnotate` locks only the secondary annotations switch: in memory
+`labs.annotate_console` reads off and `hex settings set labs.annotate_console
+on` is refused as `managed`, while `labs.console_dictation` stays on and
+Console dictation remains usable. The secondary switch's saved value and the
+local `capture.transcriber` choice stay on disk. `labs.annotate_console` is
+also locked by `DisableLabs` and `DisableOpenCodeProcessing`, which close
+both switches.

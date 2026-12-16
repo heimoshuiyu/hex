@@ -135,8 +135,7 @@ impl Feature {
             Self::ToggleStopImmediately => "Stop immediately in Toggle mode",
             Self::MeetingExcludeDictation => "Leave dictation out of meetings",
             Self::Translate => "Translate",
-            Self::ConsoleDictation => "OpenCode Console dictation",
-            Self::AnnotateConsole => "OpenCode Console annotations",
+            Self::ConsoleDictation => "OpenCode Console",
             Self::LocalOcr => "Read text from screen",
         }
     }
@@ -517,10 +516,7 @@ impl Feature {
             }
             Self::Translate => "Translate your speech into another language.",
             Self::ConsoleDictation => {
-                "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model"
-            }
-            Self::AnnotateConsole => {
-                "Transcribe annotated screen recordings with a signed-in Console model and send your annotated frames with the audio"
+                "Use OpenCode Console for dictation and annotated screen recordings"
             }
             Self::LocalOcr => {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context without sending the screenshot to Console"

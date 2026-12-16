@@ -1346,8 +1346,8 @@
         "windows",
         "linux"
       ],
-      "summary": "Add an OpenCode Console card to the speech model picker to transcribe dictations with a signed-in Console model",
-      "title": "OpenCode Console dictation"
+      "summary": "Use OpenCode Console for dictation and annotated screen recordings",
+      "title": "OpenCode Console"
     },
     {
       "added": "2026-12-15",

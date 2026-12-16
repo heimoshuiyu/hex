@@ -748,9 +748,9 @@ pub(crate) fn voice_prompt_under(policy: crate::policy::Policy) -> bool {
     feature_on(Feature::VoicePrompt) && !policy.locks(crate::policy::Lock::OpenCodeProcessing)
 }
 
-/// Labs › OpenCode Console dictation: send listener dictations to the
-/// signed-in OpenCode Console account instead of a local model (every OS;
-/// read on worker paths without an explicit `AppSettings` snapshot). An
+/// Labs › OpenCode Console: send listener dictations to the signed-in
+/// OpenCode Console account instead of a local model (every OS; read on
+/// worker paths without an explicit `AppSettings` snapshot). An
 /// organization's `DisableOpenCodeProcessing` or `DisableLabs` lock reads as
 /// off.
 pub fn console_dictation() -> bool {
@@ -763,10 +763,12 @@ pub(crate) fn console_dictation_under(policy: crate::policy::Policy) -> bool {
     feature_on(Feature::ConsoleDictation) && policy.labs_lock(Feature::ConsoleDictation).is_none()
 }
 
-/// Labs › OpenCode Console annotations: full Annotate screen captures use the
-/// chosen OpenCode Console model and send annotated frames with the audio
-/// (every OS). An organization's DisableOpenCodeProcessing, DisableAnnotate,
-/// or DisableLabs lock reads as off.
+/// Labs › OpenCode Console annotations, the secondary switch inside the
+/// OpenCode Console lab: full Annotate screen captures use the chosen
+/// OpenCode Console model and send annotated frames with the audio (every
+/// OS). An organization's DisableOpenCodeProcessing, DisableAnnotate, or
+/// DisableLabs lock reads as off; DisableAnnotate leaves Console dictation
+/// itself usable.
 pub fn annotate_console() -> bool {
     annotate_console_under(crate::policy::Policy::current())
 }
@@ -774,9 +776,9 @@ pub fn annotate_console() -> bool {
 /// [`annotate_console`] under an explicit policy, so its managed locks are
 /// read where the gate is tested.
 pub(crate) fn annotate_console_under(policy: crate::policy::Policy) -> bool {
-    feature_on(Feature::AnnotateConsole)
-        && policy.labs_lock(Feature::AnnotateConsole).is_none()
-        && !policy.locks(crate::policy::Lock::OpenCodeProcessing)
+    console_dictation_under(policy)
+        && ANNOTATE_CONSOLE.load(Ordering::Acquire)
+        && !policy.locks(crate::policy::Lock::Annotate)
 }
 
 /// Labs › Read text from screen: read text from the focused window

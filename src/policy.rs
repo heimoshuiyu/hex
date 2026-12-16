@@ -146,15 +146,21 @@ impl Policy {
         {
             return Some(lock);
         }
-        if feature == crate::labs::Feature::AnnotateConsole && self.locks(Lock::OpenCodeProcessing)
-        {
-            return Some(Lock::OpenCodeProcessing);
-        }
         self.locks(Lock::Labs).then_some(Lock::Labs)
+    }
+
+    /// The lock on the secondary OpenCode Console annotations switch: the
+    /// merged Console lab's own locks first, then Annotate.
+    fn console_annotations_lock(self) -> Option<Lock> {
+        self.labs_lock(crate::labs::Feature::ConsoleDictation)
+            .or_else(|| self.locks(Lock::Annotate).then_some(Lock::Annotate))
     }
 
     /// The lock on `hex settings` key `name`, if any.
     pub fn setting_lock(self, name: &str) -> Option<Lock> {
+        if name == "labs.annotate_console" {
+            return self.console_annotations_lock();
+        }
         if let Some(feature) = crate::labs::Feature::for_settings_key(name) {
             return self.labs_lock(feature);
         }
@@ -173,6 +179,13 @@ impl Policy {
             if self.labs_lock(feature).is_some() {
                 feature.set_field(settings, false);
             }
+        }
+        if self
+            .labs_lock(crate::labs::Feature::ConsoleDictation)
+            .is_some()
+            || self.locks(Lock::Annotate)
+        {
+            settings.labs.annotate_console = false;
         }
         if self.locks(Lock::Labs) {
             settings.labs.app_model_switching = false;
@@ -199,6 +212,13 @@ impl Policy {
             if self.labs_lock(feature).is_some() {
                 feature.set_field(settings, feature.on(saved));
             }
+        }
+        if self
+            .labs_lock(crate::labs::Feature::ConsoleDictation)
+            .is_some()
+            || self.locks(Lock::Annotate)
+        {
+            settings.labs.annotate_console = saved.labs.annotate_console;
         }
         if self.locks(Lock::Labs) {
             settings.labs.app_model_switching = saved.labs.app_model_switching;
@@ -324,9 +344,11 @@ mod tests {
             let policy = Policy::default().with(lock);
             assert_eq!(policy.labs_lock(feature), Some(lock));
             assert_eq!(policy.setting_lock("labs.console_dictation"), Some(lock));
+            assert_eq!(policy.setting_lock("labs.annotate_console"), Some(lock));
 
             let mut saved = AppSettings::default();
             saved.labs.console_dictation = true;
+            saved.labs.annotate_console = true;
             saved.remote_transcription.backend = RemoteTranscriptionBackend::Console;
             saved.remote_transcription.console.provider_key = "opencode".into();
             saved.remote_transcription.console.model_id = "gemini-4-hydrogen".into();
@@ -338,6 +360,10 @@ mod tests {
             policy.enforce(&mut loaded);
             assert!(!loaded.labs.console_dictation, "{lock:?} holds the lab off");
             assert!(
+                !loaded.labs.annotate_console,
+                "{lock:?} holds the secondary annotations switch off"
+            );
+            assert!(
                 !crate::app_settings::remote_transcription_enabled(&loaded),
                 "{lock:?} projects Console dictation back to Local"
             );
@@ -345,6 +371,10 @@ mod tests {
             let mut written = loaded.clone();
             policy.keep_saved(&mut written, &saved);
             assert!(written.labs.console_dictation, "{lock:?} keeps saved lab");
+            assert!(
+                written.labs.annotate_console,
+                "{lock:?} keeps saved annotations switch"
+            );
             assert_eq!(
                 written.remote_transcription.backend,
                 RemoteTranscriptionBackend::Console,
@@ -358,6 +388,33 @@ mod tests {
             assert!(written.remote_transcription.include_screenshot);
             assert!(written.remote_transcription.include_hotwords);
         }
+
+        // DisableAnnotate turns off only the secondary annotations switch;
+        // Console dictation stays usable and its saved switch is restored.
+        let annotate = Policy::default().with(Lock::Annotate);
+        assert_eq!(annotate.labs_lock(feature), None);
+        assert_eq!(annotate.setting_lock("labs.console_dictation"), None);
+        assert_eq!(
+            annotate.setting_lock("labs.annotate_console"),
+            Some(Lock::Annotate)
+        );
+        let mut saved = AppSettings::default();
+        saved.labs.console_dictation = true;
+        saved.labs.annotate_console = true;
+        let mut loaded = saved.clone();
+        annotate.enforce(&mut loaded);
+        assert!(
+            loaded.labs.console_dictation,
+            "DisableAnnotate leaves Console dictation on"
+        );
+        assert!(
+            !loaded.labs.annotate_console,
+            "DisableAnnotate holds only the annotations switch off"
+        );
+        let mut written = loaded.clone();
+        annotate.keep_saved(&mut written, &saved);
+        assert!(written.labs.console_dictation);
+        assert!(written.labs.annotate_console);
     }
 
     /// No Meetings-group lab may escape DisableMeetings: every one reports

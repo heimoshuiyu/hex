@@ -729,6 +729,7 @@ mod tests {
         include_str!("../rune_ui/labs.rs"),
         include_str!("../rune_ui/labs/group.rs"),
         include_str!("../rune_ui/labs/clipboard_phrase.rs"),
+        include_str!("../rune_ui/labs/console.rs"),
         include_str!("../rune_ui/picker/console.rs"),
         include_str!("../rune_ui/picker/console/selection.rs"),
         include_str!("../rune_ui/labs/hud_height.rs"),

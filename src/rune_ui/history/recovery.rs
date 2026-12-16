@@ -338,7 +338,7 @@ pub(super) fn section(ui: &Ui, p: Paint, id: u64, entry: &HistoryEntry) -> El {
             let note = if console_available {
                 tr("Retry uses the saved audio only. The clipboard and screenshot weren't saved.")
             } else {
-                tr("Turn on Labs › OpenCode Console dictation to retry this recording.")
+                tr("Turn on Labs › OpenCode Console to retry this recording.")
             };
             section = section.child(
                 text(note)

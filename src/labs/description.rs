@@ -383,10 +383,7 @@ impl Feature {
             }
             Self::Translate => "Translate your speech into another language.",
             Self::ConsoleDictation => {
-                "Add OpenCode Console as a speech model source in General's picker (every OS). Turning it off returns dictation to your local model without erasing your saved Console choice or sign-in; turning it back on restores it"
-            }
-            Self::AnnotateConsole => {
-                "Transcribe full Annotate screen recordings with the OpenCode Console model chosen under General's speech model, sending the narration audio and annotated frames with your ink as image context (every OS). The model must accept images. Screenshots clips and phone captures stay local. Turning it off returns Annotate to its local transcriber without erasing your saved Console choice or sign-in"
+                "Add OpenCode Console as a speech model source in General's picker (every OS), and optionally transcribe full Annotate screen recordings with the chosen Console model, sending the narration audio and annotated frames with your ink as image context. The model must accept images for annotations. Screenshots clips and phone captures stay local. Turning it off returns dictation and Annotate to your local transcribers without erasing your saved Console choice or sign-in; turning it back on restores it"
             }
             Self::LocalOcr => {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context without sending the screenshot to Console. On Linux this works on X11, Sway 1.12+ or compatible wlroots, and KDE; GNOME, Hyprland, Niri, and unknown desktops are unsupported"

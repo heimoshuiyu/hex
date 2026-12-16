@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 static RUNTIME: OnceLock<RwLock<(bool, RemoteTranscriptionSettings)>> = OnceLock::new();
 
-/// Whether Labs › OpenCode Console dictation is enabled for `settings`
-/// under `policy` (without reading the process switch bank).
+/// Whether Labs › OpenCode Console is enabled for `settings` under
+/// `policy` (without reading the process switch bank).
 pub(crate) fn console_dictation_available_under(
     settings: &super::AppSettings,
     policy: crate::policy::Policy,
@@ -19,20 +19,22 @@ pub(crate) fn console_dictation_available_under(
     crate::labs::Feature::ConsoleDictation.enabled_under(settings, policy)
 }
 
-/// Whether Labs › OpenCode Console dictation is enabled for `settings` in
-/// this build, OS, and managed policy.
+/// Whether Labs › OpenCode Console is enabled for `settings` in this build,
+/// OS, and managed policy.
 pub fn console_dictation_available(settings: &super::AppSettings) -> bool {
     console_dictation_available_under(settings, crate::policy::Policy::current())
 }
 
-/// Whether Labs › OpenCode Console annotations is enabled for `settings`
-/// under `policy`, including its DisableOpenCodeProcessing lock.
+/// Whether Labs › OpenCode Console annotations, the secondary switch inside
+/// the merged lab, is enabled for `settings` under `policy`, including its
+/// DisableAnnotate lock.
 pub(crate) fn annotate_console_available_under(
     settings: &super::AppSettings,
     policy: crate::policy::Policy,
 ) -> bool {
-    crate::labs::Feature::AnnotateConsole.enabled_under(settings, policy)
-        && !policy.locks(crate::policy::Lock::OpenCodeProcessing)
+    console_dictation_available_under(settings, policy)
+        && settings.labs.annotate_console
+        && !policy.locks(crate::policy::Lock::Annotate)
 }
 
 /// Whether Labs › OpenCode Console annotations is enabled for `settings` in
@@ -194,8 +196,16 @@ mod tests {
     fn annotate_console_is_opt_in_and_projects_local_under_managed_locks() {
         let mut settings = crate::app_settings::AppSettings::default();
         assert!(!annotate_console_available(&settings));
+        // The secondary switch needs the merged OpenCode Console lab on.
+        settings.labs.annotate_console = true;
+        assert!(!annotate_console_available(&settings));
+        settings.labs.console_dictation = true;
+        assert!(annotate_console_available(&settings));
+        settings.labs.annotate_console = false;
+        assert!(!annotate_console_available(&settings));
         settings.labs.annotate_console = true;
         assert!(annotate_console_available(&settings));
+
         let opencode_lock =
             crate::policy::Policy::default().with(crate::policy::Lock::OpenCodeProcessing);
         let annotate_lock = crate::policy::Policy::default().with(crate::policy::Lock::Annotate);
@@ -203,16 +213,26 @@ mod tests {
         assert!(!annotate_console_available_under(&settings, opencode_lock));
         assert!(!annotate_console_available_under(&settings, annotate_lock));
         assert!(!annotate_console_available_under(&settings, labs_lock));
-        // A lock never rewrites the saved switch or the local transcriber choice.
+        assert!(
+            console_dictation_available_under(&settings, annotate_lock),
+            "DisableAnnotate leaves Console dictation usable"
+        );
+        assert!(!console_dictation_available_under(&settings, opencode_lock));
+        assert!(!console_dictation_available_under(&settings, labs_lock));
+
+        // A lock never rewrites the saved switches or the local transcriber
+        // choice: DisableAnnotate turns off only annotations in memory.
         settings.capture.transcriber = crate::app_settings::CaptureTranscriber::Apple;
         let mut enforced = settings.clone();
         annotate_lock.enforce(&mut enforced);
+        assert!(enforced.labs.console_dictation);
         assert!(!enforced.labs.annotate_console);
         assert_eq!(
             enforced.capture.transcriber,
             crate::app_settings::CaptureTranscriber::Apple
         );
         annotate_lock.keep_saved(&mut enforced, &settings);
+        assert!(enforced.labs.console_dictation);
         assert!(enforced.labs.annotate_console);
     }
 

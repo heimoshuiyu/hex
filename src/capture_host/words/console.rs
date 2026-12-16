@@ -54,7 +54,7 @@ impl<'a> Session<'a> {
             return Err(eyre!(
                 "{}",
                 remote::failure(
-                    "choose an OpenCode Console model in General (turn on Labs › OpenCode Console dictation to sign in and configure one) before transcribing annotations with Console"
+                    "choose an OpenCode Console model in General (turn on Labs › OpenCode Console to sign in and configure one) before transcribing annotations with Console"
                 )
             ));
         }

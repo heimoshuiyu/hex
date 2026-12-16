@@ -259,9 +259,7 @@ pub fn retranscribe(path: &Path, selection: TranscriptionSelection) -> Result<St
 /// call it off the UI thread.
 pub fn retry_remote(path: &Path, retry: &HistoryRetry) -> Result<String, String> {
     if !crate::labs::console_dictation() {
-        return Err(
-            "Turn on Labs › OpenCode Console dictation to retry this recording.".to_string(),
-        );
+        return Err("Turn on Labs › OpenCode Console to retry this recording.".to_string());
     }
     let file = fs::File::open(path).map_err(|_| "The recording is gone.".to_string())?;
     let clip = AudioClip::decode_wav(BufReader::new(file)).map_err(|error| match error {
@@ -470,7 +468,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error,
-            "Turn on Labs › OpenCode Console dictation to retry this recording."
+            "Turn on Labs › OpenCode Console to retry this recording."
         );
     }
 }
