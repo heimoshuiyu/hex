@@ -264,6 +264,7 @@ pub(super) fn finish_hotkey_dictation(
                 action_at,
                 tail,
                 retain_diagnostics,
+                worker.remote_pinned(),
                 // Narration lands on its screenshot either way, never pasted.
                 |clip, _| worker.transcribe_printed(clip, print, raw, context.clone(), stop_phrase),
                 device,

@@ -293,8 +293,11 @@ replaying or persisting hotwords.
 
 Console is whole-clip and non-streaming: hotkey live words, Faster live text,
 Stop phrase, and Linux live-typing previews are unavailable; the Live text,
-Faster live text, and Stop phrase cards say so. Output processing, personal
-transforms, History, and paste are unchanged. `source=remote` distinguishes
+Faster live text, and Stop phrase cards say so. Without live text to overrule
+the speech detector, a Console dictation that passes the level silence gate is
+kept for its model even when the detector hears no speech; digital silence and
+quiet clips that fail the level gate are still discarded. Output processing,
+personal transforms, History, and paste are unchanged. `source=remote` distinguishes
 its logs from local `offline`. On macOS submission time remains the end-to-end
 latency origin and inference waiting has a separate start, so earlier output
 work cannot inflate it; Linux and Windows keep their single output worker's

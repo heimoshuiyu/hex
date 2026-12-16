@@ -419,6 +419,15 @@ impl DictationClip {
     /// capture is discarded quietly, with no tone or note; the log has the
     /// measured level, noise floor, relative threshold, and run length.
     pub fn is_near_silent(&self) -> bool {
+        self.is_near_silent_for(false)
+    }
+
+    /// Like [`Self::is_near_silent`], with Console's whole-clip, non-streaming
+    /// capture in mind. Console has no live text to overrule the speech
+    /// detector, so audio that passes the level gate is kept for its model
+    /// even when the detector hears no speech; the model's own transcript is
+    /// the check, and an empty final transcript still ends empty.
+    pub fn is_near_silent_for(&self, remote_pinned: bool) -> bool {
         let gate = LevelGate::measure(self.released());
         let level_dbfs = gate.loudest_dbfs;
         if !gate.passes() {
@@ -465,6 +474,16 @@ impl DictationClip {
                     audio_ms = self.duration_ms(),
                     vad_ms = started.elapsed().as_millis() as u64,
                     "kept dictation the speech detector heard no speech in: its live text has words"
+                );
+                false
+            }
+            Some(false) if remote_pinned => {
+                tracing::info!(
+                    level_dbfs,
+                    speech_threshold = crate::transcription::speech_detector::THRESHOLD,
+                    audio_ms = self.duration_ms(),
+                    vad_ms = started.elapsed().as_millis() as u64,
+                    "kept Console dictation the speech detector heard no speech in: its model transcribes the whole clip"
                 );
                 false
             }
@@ -1879,6 +1898,22 @@ mod tests {
         let (silent, partials) = with_stream(vec![0.0; 16_000]);
         partials.publish(said("hello"));
         assert!(silent.is_near_silent());
+    }
+
+    #[test]
+    fn console_remote_dictation_keeps_a_clip_the_speech_detector_heard_none_in() {
+        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
+        let clip = DictationClip::for_test(tone(0.1, 16_000).collect());
+        assert!(clip.is_near_silent(), "a local dictation stays discarded");
+        assert!(
+            !clip.is_near_silent_for(true),
+            "Console transcribes the whole clip"
+        );
+        let silent = DictationClip::for_test(vec![0.0; 16_000]);
+        assert!(
+            silent.is_near_silent_for(true),
+            "the level gate still runs first for Console"
+        );
     }
 
     #[test]

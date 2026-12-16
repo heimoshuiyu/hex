@@ -442,19 +442,35 @@ mod tests {
             model.id == settings.transcription.model
         });
         let view = TrayView::new(true, None, &DesktopUpdateStatus::Current, models);
-        let rows: Vec<String> = view
+        let items: Vec<_> = view
             .menu()
             .into_iter()
+            .flat_map(|item| match item {
+                rune::TrayItem::Submenu { items, .. } => items,
+                _ => Vec::new(),
+            })
+            .collect();
+        let rows: Vec<(String, bool, bool)> = items
+            .into_iter()
             .filter_map(|item| match item {
-                rune::TrayItem::Action { id, label, .. } if id.starts_with("model:") => Some(label),
+                rune::TrayItem::Check {
+                    id,
+                    label,
+                    enabled,
+                    checked,
+                } if id.starts_with("model:") => Some((label, checked, enabled)),
                 _ => None,
             })
             .collect();
         assert_eq!(rows.len(), 1, "the saved local model is still listed");
         assert!(
-            !rows[0].starts_with('✓'),
+            !rows[0].1,
             "Console must not check a local model: {}",
-            rows[0]
+            rows[0].0
+        );
+        assert!(
+            rows[0].2,
+            "choosing the retained local model returns to Local"
         );
     }
 

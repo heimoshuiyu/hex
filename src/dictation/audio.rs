@@ -501,8 +501,16 @@ impl DictationAudio {
     /// nothing to finish takes it here, with its own target and context,
     /// before any later start makes that notification stale. The event stays
     /// queued, still reporting the loss, with `keep_hotkey` and no clip.
-    /// Near-silent audio stays in the event, which reports the failure.
+    /// Near-silent audio stays in the event for local captures, which reports
+    /// the failure.
     pub fn take_kept_hotkey(&self) -> Option<DictationClip> {
+        self.take_kept_hotkey_for(false)
+    }
+
+    /// Like [`Self::take_kept_hotkey`], keeping a near-silent clip for a
+    /// Console-pinned shortcut the same way [`DictationClip::is_near_silent_for`]
+    /// does: its model transcribes the whole clip. Local captures stay local.
+    pub fn take_kept_hotkey_for(&self, remote_pinned: bool) -> Option<DictationClip> {
         let generation = self.capture_generation();
         let mut deferred = self
             .deferred
@@ -516,7 +524,9 @@ impl DictationAudio {
                 kept,
                 keep_hotkey: true,
             } if *capture_generation == generation
-                && kept.as_ref().is_some_and(|clip| !clip.is_near_silent()) =>
+                && kept
+                    .as_ref()
+                    .is_some_and(|clip| !clip.is_near_silent_for(remote_pinned)) =>
             {
                 kept.take()
             }

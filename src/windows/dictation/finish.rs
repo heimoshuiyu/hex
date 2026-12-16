@@ -253,6 +253,7 @@ pub(super) fn submit_capture(
     latest: &crate::dictation::cancel::LatestJob,
 ) -> Result<Submitted> {
     let mut submitted = Submitted::default();
+    let remote_pinned = remote.is_some();
     let no_speech = |print: Option<PrintReply>| {
         if let Some(print) = print {
             print.send(PrintedTranscript::NoSpeech);
@@ -264,7 +265,7 @@ pub(super) fn submit_capture(
             no_speech(print);
             events.dictation(DictationPhase::Discarded, "")?
         }
-        Finish::Transcribe(clip) if clip.is_near_silent() => {
+        Finish::Transcribe(clip) if clip.is_near_silent_for(remote_pinned) => {
             latest.end_finish();
             submitted.digital_silence = clip.is_digital_silence();
             no_speech(print);

@@ -66,6 +66,7 @@ pub(super) fn submit_capture(
     // A discarded capture drops this guard without starting or ending a
     // session; a transcribed one moves it into the job.
     let typing = typing.take();
+    let remote_pinned = remote.is_some();
     let no_speech = |print: Option<PrintReply>| {
         if let Some(print) = print {
             print.send(PrintedTranscript::NoSpeech);
@@ -79,7 +80,7 @@ pub(super) fn submit_capture(
             no_speech(print);
             events.dictation(DictationPhase::Discarded, "")?
         }
-        Finish::Transcribe(clip) if clip.is_near_silent() => {
+        Finish::Transcribe(clip) if clip.is_near_silent_for(remote_pinned) => {
             latest.end_finish();
             let silent = clip.is_digital_silence();
             no_speech(print);
@@ -160,7 +161,7 @@ pub(super) fn salvage_capture(
     let remote_requested = remote.is_some();
     let retry = Some(crate::transcription::remote::RemoteCapture::retry_target_of(remote.as_ref()));
     let clip = match capture.finish_with_tail(through, Duration::ZERO) {
-        Finish::Transcribe(clip) if !clip.is_near_silent() => clip,
+        Finish::Transcribe(clip) if !clip.is_near_silent_for(remote_requested) => clip,
         _ => return Ok(Salvaged::Nothing),
     };
     let job = ClipJob {

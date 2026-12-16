@@ -2377,6 +2377,7 @@ mod tests {
                 released_at,
                 FinishTail::After(Duration::ZERO),
                 true,
+                false,
                 |clip, salvaged| {
                     submitted.push((clip.duration_ms(), salvaged));
                     Ok(crate::parakeet::DictationJobId::for_test(1))
