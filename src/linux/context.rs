@@ -42,6 +42,21 @@ pub(crate) fn capture(read_page: bool) -> ContextSnapshot {
     begin_capture(read_page).finish()
 }
 
+/// The session clipboard's text for one recording's memory-only context.
+/// The X11 owner id is used only when preserving a paste, not when reading.
+pub(crate) fn clipboard_text() -> color_eyre::Result<Option<String>> {
+    use crate::linux::clipboard::Selection;
+
+    let selection = if crate::linux::session::LinuxSession::detect().is_wayland() {
+        Selection::Wayland
+    } else {
+        Selection::X11 {
+            transcript_owner: 0,
+        }
+    };
+    selection.current().text()
+}
+
 /// One opt-in focused-window image, captured without a portal, picker, file,
 /// clipboard, or full-screen fallback. GNOME and unknown Wayland desktops are
 /// deliberately Unsupported; the other backends fail closed with the same
@@ -210,6 +225,32 @@ pub(crate) fn begin_capture(read_page: bool) -> PendingContext {
         accessible,
         read_page,
         needs_process,
+    }
+}
+
+/// The focused application for choosing a capture's active mode vocabulary
+/// at the shortcut press, without an Accessibility page read or any Words on
+/// screen reader. Linux has no Words on screen support, so screen terms stay
+/// empty.
+pub(crate) fn hotword_context() -> ContextSnapshot {
+    let window = if crate::linux::session::LinuxSession::detect().is_wayland() {
+        wayland_focused_window()
+    } else {
+        x11_focused_window()
+    };
+    let Some(window) = window else {
+        return ContextSnapshot::default();
+    };
+    let application = window
+        .app_id
+        .as_deref()
+        .and_then(crate::application_catalog::desktop_application_name)
+        .or_else(|| window.pid.and_then(process_name))
+        .or_else(|| window.app_id.as_deref().map(str::to_lowercase));
+    ContextSnapshot {
+        application,
+        window_title: window.title,
+        ..Default::default()
     }
 }
 

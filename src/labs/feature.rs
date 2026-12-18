@@ -129,7 +129,9 @@ macro_rules! define_features {
             /// (in addition to `Lock::Labs`, which locks every Labs feature).
             pub const fn lock(self) -> Option<crate::policy::Lock> {
                 match self {
-                    Self::VoicePrompt => Some(crate::policy::Lock::OpenCodeProcessing),
+                    Self::VoicePrompt | Self::ConsoleDictation => {
+                        Some(crate::policy::Lock::OpenCodeProcessing)
+                    }
                     _ if matches!(self.group(), Group::Meetings) => {
                         Some(crate::policy::Lock::Meetings)
                     }
@@ -318,6 +320,8 @@ define_features! {
     WindowsProxySignIn => labs(windows_proxy_sign_in), "windows-proxy-sign-in", Models, Everyone, WINDOWS, 20261217;
     Translate => labs(translate), "translate", Output, Dev, MACOS, 20261214, extra: ["translate_hotkey", "translate_target", "translate_speak"];
     LocalOcr => labs(local_ocr), "local-ocr", Dictation, Everyone, EVERY, 20261218;
+    ConsoleDictation => labs(console_dictation), "console-dictation", Models, Everyone, EVERY, 20261214, extra: ["labs.annotate_console"];
+    DictationRecovery => labs(dictation_recovery), "dictation-recovery", History, Everyone, EVERY, 20261216;
 }
 
 impl Feature {

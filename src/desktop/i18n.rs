@@ -29,6 +29,7 @@ mod compositor_shortcuts;
 mod confirm_cancel;
 mod dictation_menu;
 mod dictation_mic;
+mod dictation_recovery;
 mod failures;
 mod french;
 mod hide_unanswered_invites;
@@ -60,6 +61,7 @@ mod only_my_languages;
 mod paste_dictation_audio;
 mod paste_inspector;
 mod portuguese;
+mod remote_transcription;
 mod rise_and_fall;
 mod routing;
 mod russian;
@@ -411,6 +413,8 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         hide_unanswered_invites::TRANSLATIONS,
         translate_lab::TRANSLATIONS,
         local_ocr::TRANSLATIONS,
+        remote_transcription::TRANSLATIONS,
+        dictation_recovery::TRANSLATIONS,
     ];
     TABLES.iter().flat_map(|table| table.iter())
 }
@@ -720,11 +724,13 @@ mod tests {
         include_str!("../rune_ui/general/extra_shortcuts.rs"),
         include_str!("../rune_ui/general/page.rs"),
         include_str!("../rune_ui/general/page_v2.rs"),
+        include_str!("../rune_ui/general/shortcuts.rs"),
         include_str!("../rune_ui/find_popover.rs"),
         include_str!("../rune_ui/find_popover/catalog.rs"),
         include_str!("../rune_ui/find_popover/rank.rs"),
         include_str!("../rune_ui/find_popover/sidebar.rs"),
         include_str!("../rune_ui/history.rs"),
+        include_str!("../rune_ui/history/recovery.rs"),
         include_str!("../rune_ui/history/heatmap.rs"),
         include_str!("../rune_ui/history/stats.rs"),
         include_str!("../rune_ui/history/selection.rs"),
@@ -732,7 +738,11 @@ mod tests {
         include_str!("../rune_ui/labs.rs"),
         include_str!("../rune_ui/labs/group.rs"),
         include_str!("../rune_ui/labs/clipboard_phrase.rs"),
+        include_str!("../rune_ui/labs/console.rs"),
+        include_str!("../rune_ui/picker/console.rs"),
+        include_str!("../rune_ui/picker/console/selection.rs"),
         include_str!("../rune_ui/labs/hud_height.rs"),
+        include_str!("../rune_ui/labs/live_text.rs"),
         include_str!("../rune_ui/labs/screenshots.rs"),
         include_str!("../rune_ui/labs/recording.rs"),
         include_str!("../rune_ui/labs/screenshots/actions.rs"),

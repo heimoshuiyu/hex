@@ -15,10 +15,40 @@ The default shortcut is the left **Alt** key alone, the key under your thumb
 where Option sits on a Mac ([#2278](https://github.com/anomalyco/hex/issues/2278)).
 In **Hold** mode, hold Alt while speaking and release it to transcribe and
 paste. In **Toggle** mode, press Alt to start and again to finish, or press
-the **Cancel** shortcut (Escape by default) to throw the recording away; Hex
-takes that key only while a recording runs. Hold mode has no cancel shortcut
-(releasing the hold transcribes and pastes). Alt is the shortcut only while it is held
-alone: another key, or a modifier the shortcut doesn't include, joining it
+the **Cancel** shortcut (Escape by default) to throw the recording away.
+Hold mode has no cancel binding by default (releasing the hold transcribes
+and pastes); while Labs › Cancel in any mode (`labs.cancel_any_mode`, off by
+default) is on, the Cancel shortcut also discards a held or double-tap-locked
+recording.
+
+**Labs › Replace and recover dictations** (`labs.dictation_recovery`, CLI
+`dictation-recovery`, History group, every OS, off by default) gates
+replace-on-start, cancel-after-submit, recovery audio and History Retry, and
+holding the Cancel key while a dictation is finishing. With it off, cancelled
+recordings are discarded and cancelled or failed dictations keep neither a
+recovery entry nor a WAV (macOS's
+independent Labs › Keep cancelled words is unchanged), starting a new
+dictation does not cancel an earlier unfinished one, `hex dictation cancel`
+only stops an active recording, the Cancel key is grabbed only while
+recording, and existing recovery entries stay readable with Retry disabled.
+With it on, where the Cancel binding applies it stays Hex's while a recording
+runs or the newest dictation is still finishing or can be cancelled; a cancel
+keeps a recoverable History entry with the recording's audio for a manual
+Retry (unless retention is Off), and with nothing recording cancels the
+newest finishing or submitted dictation that isn't a programmatic
+`/dictations` capture before delivery. Starting again (the shortcut, or
+`hex dictation start`/`toggle`) while the last user dictation is still
+finishing or transcribing replaces it: Hex cancels that one, which becomes a
+Cancelled History recovery entry and never pastes or resubmits, then records
+the new one. If its paste has already begun, that paste stands. A press while
+a recording is already under way keeps its existing Hold, Toggle, or
+double-tap meaning, and a programmatic `/dictations` capture is never
+replaced, cancelled this way, or given a recovery entry. Console's unbounded
+wait, `POST /dictations`, and the SDK's `recording.backend` remain governed
+by Labs › OpenCode Console, not this Lab.
+
+Alt is the shortcut only while it is held alone: another key, or a modifier
+the shortcut doesn't include, joining it
 makes an ordinary chord for the app in front (Alt-tab, Alt+F4, Alt+Shift for
 the input language, or Ctrl on the way to Ctrl+Alt+V), which cancels the
 press before anything is transcribed, and AltGr keeps typing on the layouts
@@ -232,8 +262,12 @@ from Explorer, the Start menu, or login opens no console window. Run from a
 terminal, it prints startup errors there, then the app leaves the terminal and
 has no stdout or stderr.
 Successful pasted dictations are retained, subject to the selected retention
-window and hard size limits, in `history.json`. Captured audio is never retained
-by default.
+window and hard size limits, in `history.json`. Successful captured audio is
+never retained by default; while Labs › Replace and recover dictations is on,
+a failed or cancelled dictation keeps an owner-only recovery WAV so History
+can Retry it. With the Lab off, cancelled or failed dictations keep neither entry nor WAV and
+existing recovery entries stay readable with Retry disabled; see
+`docs/cli.md`.
 
 ## Control commands
 
@@ -358,10 +392,20 @@ the target but never links, builds transcribe.cpp, or runs anything.
 
 ## Local Transcription Service
 
-Not available on Windows in this build. The `windows-shell` branch generalized
-the authenticated local API (`service` and `service --embedded`) across
-platforms, but `dev` has since reshaped it for macOS; porting it onto that
-version is follow-up work.
+The running desktop app publishes the same local API (`local-api.json` in
+`%APPDATA%\hex`) as macOS and Linux, including `/control` and `/dictations`
+for the TypeScript SDK's `connect()`, so `hex` control commands and SDK
+desktop capture work on Windows while Hex runs and listens.
+
+`hex service` and `hex service --embedded` also exist on Windows, but they
+run the transcription-only local API without the desktop listener:
+`/control` answers `404 control-unavailable`, `/dictations` answers
+`404 service-capture-unavailable`, `/streams` is unavailable, and
+`/capabilities` reports `serviceCapture: false` and `streams: false`.
+`service --embedded` does not publish discovery and prints its endpoint and
+token on stdout. Outside macOS there is no bundled native helper yet; SDK
+hosts pass `command: ["hex", "service", "--embedded"]` as in the
+[SDK README](../sdk/typescript/README.md).
 
 ## macOS Parity
 
@@ -393,6 +437,8 @@ current-user startup registry, UI Automation, and Windows capture APIs.
 | While-dictating audio control (mute other apps or pause media) | Implemented via WASAPI session volumes and GSMTC |
 | Signed automatic self-update for managed installs | Implemented for x64 and ARM64; the same ed25519 key and `https://anoma.ly/hex/files` origin as Linux, one feed per architecture, activating into a user-local versions directory. Checks 10 s after launch and every 6 h (or Check for updates); a staged update shows Restart to update in the tray menu and the window's sidebar footer, and the tray tooltip says an update is available. Source builds keep the GitHub release link (Download update); CI test builds never check |
 | Web-domain mode rules and browser context via UI Automation | Implemented; the page URL comes from the browser's UIA document element, bounded so a hung provider degrades to application-only context. Meeting detection reads the microphone-holding browser's own windows the same way (titles first, then document addresses, one read in flight within a 2 s deadline, never searching a page's content), so a Meet or Teams page is named by its site |
+| Focused-window screenshot for Console transcription | Implemented with Windows.Graphics.Capture (`crates/capture/src/win/media_once.rs`): one frame of the foreground window's root owner into memory at the dictation shortcut's press, scaled so its long edge is at most 1280 pixels without upscaling, with no picker, permission prompt, file, or full-screen fallback. Its one-shot path reads the frame back through a staging texture and scales it on the CPU, so it needs no D3D11 video processor and never enters the Annotate recorder's device, scaler, or session. Verified on 2026-11-30 on Windows 10 LTSC 21H2 (19044) with the Microsoft Basic Render Driver (WARP, no GPU): 60x40 and 101x63 windows, a 400x300 window captured while another was in front, minimized and hidden windows, and a resize during capture that failed closed; the Hex attachment chain captured a 400x300 JPEG and prepared its request (refused locally as signed out). Not covered: protected or DRM windows, HDR, the Windows 10 capture border, ARM64, and windows larger than the desktop (GDI paints only their on-screen part) |
+| Console hotwords | General's Console card has a separate, default-off **Hotwords** switch. It sends only canonical Vocabulary terms pinned at capture start from the active mode and shared Vocabulary; Windows has no Words on screen reader, so no screen terms join, and it has no image-capability dependency. Local dictation, programmatic `/dictations`, and History Retry are unchanged |
 | Meeting call detection and call site names | Implemented on the shared detector: Windows audio sessions and executables map to the macOS keys, and a browser's call page is read from its windows through UI Automation, with whole-window titles reduced to the page's (Edge's profile and other-tab count removed); not observed on a real Windows call |
 | Speaker names (Slack huddles, `meetings.speaker_names`) | Implemented, on by default when Meetings is enabled: while a meeting records a Slack desktop huddle, a helper thread searches Slack's windows (shown, minimized or hidden) through UI Automation for the huddle's tiles every half second, each window asked once through MSAA for its web tree, every look bounded to 400 ms and one look in flight; a late look is recorded as untrusted and names nothing. The tiles feed the shared Slack adapter and naming rules. With `meetings.speaker_names` off no reader starts and Slack is never asked for its tree; not yet observed on a real Windows huddle |
 | Google Meet speaker names (Labs, `labs.meet_app_speaker_names`) | Implemented, off by default: with Speaker names on, a recording whose call app is Chrome, Edge or Brave reads only the browser's windows titled `Google Meet` (the installed Google Meet app, never a browser tab), each nudged once through MSAA, and reads the whole small page from the window's `Chrome_RenderWidgetHostHWND` child every half second under the same 400 ms budget. Meet's tiles carry no DOM ids, so the shared Google Meet adapter goes by Meet's class names and layout, names people by the name their tile shows (two remote people with one name merge), tells the user's own tile by its place, and names nobody when the shape stops matching. Read against a contributor's capture of the 2-person layout; grid layout, screen sharing and a minimized window are not yet observed |
@@ -401,7 +447,7 @@ current-user startup registry, UI Automation, and Windows capture APIs.
 | First-run onboarding | Implemented; a fresh install picks a dictation language, downloads its recommended model with live progress, and starts listening only once setup is recorded — the shared first-run story, with a Microphone page only while the privacy switch is off and the practice game on the real shortcut |
 | Activity pane with the live session and recent dictations | Implemented in developer builds; the shared read-only pane (phases and timing; the event log keeps no dictated text) |
 | Developer Meetings and live drafts | Missing |
-| Local transcription API and public TypeScript SDK host lifecycle on Windows | Missing; see Local Transcription Service |
+| Local transcription API and public TypeScript SDK host lifecycle on Windows | Implemented: the running desktop app serves `/control` and `/dictations` for `sdk.connect()`, and `hex service --embedded` runs the transcription-only direct child; no bundled native helper outside macOS yet (see Local Transcription Service) |
 | Streaming finish with whole-clip fallback | Implemented on GPU devices with Parakeet Unified English |
 
 Settings live in `%APPDATA%\hex\settings.json`, the same file macOS and

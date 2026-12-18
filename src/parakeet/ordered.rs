@@ -135,6 +135,7 @@ impl OutputTicket {
         match self.kind {
             TicketKind::Dictation { job_id, .. } => {
                 state.jobs.remove(&job_id);
+                state.latest.clear(job_id.value());
             }
             TicketKind::Paste(_) => {
                 state.pending_pastes = state.pending_pastes.saturating_sub(1);
@@ -182,6 +183,7 @@ impl Drop for OutputTicket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dictation::cancel::LatestJob;
 
     #[test]
     fn dropping_a_ticket_skips_its_sequence_and_unblocks_later_jobs() {
@@ -192,7 +194,9 @@ mod tests {
             skipped: BTreeSet::new(),
             return_to: None,
             started_by_shortcut: false,
+            remote: None,
             ocr: None,
+            latest: LatestJob::default(),
         }));
         let (output_tx, output_rx) = mpsc::sync_channel(4);
         let (event_tx, event_rx) = mpsc::channel();
@@ -272,7 +276,9 @@ mod tests {
             skipped: BTreeSet::new(),
             return_to: None,
             started_by_shortcut: false,
+            remote: None,
             ocr: None,
+            latest: LatestJob::default(),
         }));
         let (output_tx, output_rx) = mpsc::sync_channel(1);
         let (event_tx, _event_rx) = mpsc::channel();

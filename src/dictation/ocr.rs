@@ -7,10 +7,12 @@
 //! that History entry (`ocr_prompt`).
 //!
 //! Explicit Labs › Read text from screen (`labs.local_ocr`, off by default)
-//! gates local dictation OCR. It starts only for prompt-reading local models
-//! and shares the 500-char prompt budget with saved vocabulary terms.
-//! Programmatic `/dictations` and Annotate never start or attach local OCR;
-//! OCR failures are fail-open.
+//! gates local dictation OCR and hotkey Console OCR. Local dictation still
+//! starts it only for prompt-reading local models; hotkey Console captures
+//! include it for transcription prompts (OCR first, hotwords last within the
+//! 500-char prompt budget) and for chat requests without an attached
+//! screenshot (16 KiB cap). Programmatic `/dictations`, History Retry, and
+//! Annotate never start or attach local OCR; OCR failures are fail-open.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};

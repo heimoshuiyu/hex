@@ -196,9 +196,12 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "cancel_hotkey",
         Kind::Shortcut(HotkeySlot::Cancel),
-        "Toggle mode's cancel shortcut, Escape by default: discards the recording, \
-         nothing pasted or saved. Hex takes the key only while a toggled recording runs, \
-         and in every trigger mode with labs.cancel_any_mode on",
+        "Toggle mode's cancel shortcut, Escape by default: discards the dictation \
+         before delivery, so nothing is pasted; with labs.dictation_recovery on, a \
+         cancelled or failed one keeps its audio in History for Retry unless \
+         retention is Off. Hex takes the key while a toggled recording runs and, \
+         with labs.dictation_recovery on, while the newest dictation can still be \
+         cancelled, and in every trigger mode with labs.cancel_any_mode on",
     ),
     optional(
         "raw_dictation_hotkey",
@@ -313,6 +316,46 @@ pub(super) const KEYS: &[Key] = &[
         "Hex records these as you switch models",
     ),
     key(
+        "remote_transcription.backend",
+        Kind::Choice(&["local", "console"]),
+        "General's speech source: local (the default) or OpenCode Console (with labs.console_dictation)",
+    ),
+    key(
+        "remote_transcription.console.provider_key",
+        Kind::Text,
+        "The Console provider key selected in General's speech model picker (with labs.console_dictation); empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.console.model_id",
+        Kind::Text,
+        "The Console model ID selected in General's speech model picker (with labs.console_dictation); empty means no model is selected",
+    ),
+    key(
+        "remote_transcription.console.variant",
+        Kind::Text,
+        "The Console reasoning variant for that model (with labs.console_dictation); empty means the model's default",
+    ),
+    key(
+        "remote_transcription.console.api",
+        Kind::Choice(&["chat", "transcription"]),
+        "The Console API the selected model uses (with labs.console_dictation): chat or transcription",
+    ),
+    key(
+        "remote_transcription.include_screenshot",
+        Kind::Bool,
+        "Allow a screenshot in a Console transcription request (with labs.console_dictation); off by default",
+    ),
+    key(
+        "remote_transcription.include_clipboard",
+        Kind::Bool,
+        "Allow clipboard text in a Console transcription request (with labs.console_dictation); off by default",
+    ),
+    key(
+        "remote_transcription.include_hotwords",
+        Kind::Bool,
+        "Allow canonical Vocabulary hotwords in a Console transcription request (with labs.console_dictation); off by default",
+    ),
+    key(
         "vocabulary_boost",
         Kind::Choice(&["off", "light", "normal", "strong"]),
         "How readily transcription swaps heard words for a vocabulary term",
@@ -418,6 +461,23 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Json,
         "Labs: the languages Only my languages limits Auto to, as a JSON list or a comma list \
          of language codes (en,es); empty leaves Auto as it is",
+    ),
+    key(
+        "labs.console_dictation",
+        Kind::Bool,
+        "Labs: OpenCode Console for dictation and annotated screen recordings; shows the Console card in \
+         General's speech model picker and allows Console dictation",
+    ),
+    key(
+        "labs.annotate_console",
+        Kind::Bool,
+        "Labs: secondary switch inside OpenCode Console; full Annotate screen captures use the OpenCode \
+         Console model and send annotated frames with the audio",
+    ),
+    key(
+        "labs.dictation_recovery",
+        Kind::Bool,
+        "Labs: a new dictation replaces the previous unfinished one, Cancel can stop a finishing dictation before delivery, and cancelled or failed dictations keep recovery audio and a History entry for manual Retry unless retention is Off",
     ),
     key(
         "labs.vocabulary_menu",

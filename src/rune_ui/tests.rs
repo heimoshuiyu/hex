@@ -145,7 +145,7 @@ fn tap_option(rt: &mut Runtime<Ui>, index: usize) {
     let key = format!("option{index}");
     for _ in 0..400 {
         let option = element(rt, &key).rect;
-        let list = listbox(rt).rect;
+        let list = open_listbox(rt).rect;
         let middle = option[1] + option[3] / 2.0;
         if middle > list[1] && middle < list[1] + list[3] {
             break;
@@ -1212,11 +1212,11 @@ fn element(rt: &Runtime<Ui>, key: &str) -> rune::ElementInfo {
         .unwrap_or_else(|| panic!("no element {key}"))
 }
 
-fn listbox(rt: &Runtime<Ui>) -> rune::ElementInfo {
+fn open_listbox(rt: &Runtime<Ui>) -> rune::ElementInfo {
     rt.elements()
         .into_iter()
         .find(|e| !e.exiting && e.role == "listbox")
-        .expect("no element listbox")
+        .unwrap_or_else(|| panic!("no open listbox"))
 }
 
 /// The sidebar's items, top to bottom, with their drawn rects.
@@ -2834,7 +2834,10 @@ fn transcribe_again_shows_only_with_its_lab_and_replace_updates_the_entry() {
     rt.state.settings.labs.keep_recordings = false;
     rt.invalidate();
     settle(&mut rt);
-    assert!(rt.find("versions").is_none(), "off, the versions hide");
+    assert!(
+        rt.find("versions").is_some(),
+        "text versions stay with the lab off"
+    );
     assert!(rt.find("again-play").is_none(), "off, Play hides");
     assert!(
         texts(&rt).iter().any(|text| text == "Parakeet v3"),
@@ -3228,6 +3231,291 @@ fn the_transcription_picker_asks_the_service_for_a_model() {
 }
 
 #[test]
+fn console_and_local_cards_share_one_selection_without_replacing_the_local_model() {
+    let mut rt = runtime("picker", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
+    rt.invalidate();
+    settle(&mut rt);
+    let retained = rt.state.settings.transcription.clone();
+    tap(&mut rt, "console-use");
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        crate::app_settings::RemoteTranscriptionBackend::Console
+    );
+    assert_eq!(rt.state.settings.transcription, retained);
+    assert!(sent(&rt).is_empty(), "Console starts no local preparation");
+    rt.invalidate();
+    settle(&mut rt);
+    let shown = texts(&rt);
+    assert_eq!(
+        shown.iter().filter(|text| *text == "In use").count(),
+        1,
+        "only the Console card is active: {shown:?}"
+    );
+
+    let local = crate::transcription::models::definition(retained.model);
+    picker::choose(&mut rt.state, &local);
+    assert_eq!(
+        rt.state.settings.remote_transcription.backend,
+        crate::app_settings::RemoteTranscriptionBackend::Local
+    );
+    assert_eq!(rt.state.settings.transcription, retained);
+}
+
+#[test]
+fn a_local_picker_keeps_console_to_a_compact_entry() {
+    let mut rt = runtime("picker", false, PANE_SIZE);
+    assert!(
+        rt.find("console-card").is_none(),
+        "Console card is hidden while Labs › OpenCode Console dictation is off"
+    );
+
+    rt.state.settings.labs.console_dictation = true;
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("console-card").is_some());
+    assert!(rt.find("console-use").is_some());
+    assert!(rt.find("console-account").is_none());
+    assert!(rt.find("console-model-trigger").is_none());
+    assert!(rt.find("remote-include-clipboard").is_none());
+    assert!(rt.find("remote-include-hotwords").is_none());
+    let shown = texts(&rt);
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text.contains("OpenCode Console model for dictation")),
+        "no marketing paragraph: {shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|text| matches!(text.as_str(), "Checking…" | "Signed in" | "Signed out")),
+        "no account state while Local dictates: {shown:?}"
+    );
+
+    rt.state.settings.labs.console_dictation = false;
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        rt.find("console-card").is_none(),
+        "turning the Lab off hides the Console card again"
+    );
+}
+
+#[test]
+fn general_names_the_console_model_and_account_instead_of_the_retained_local_model() {
+    let rt = runtime("mac-general-console", true, PANE_SIZE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"OpenCode Console".to_owned()), "{shown:?}");
+    assert!(
+        shown.contains(&"audio-vision · Signed in".to_owned()),
+        "{shown:?}"
+    );
+    assert!(rt.find("transcription-language").is_none());
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text.contains("No speech model installed")),
+        "Console must not surface a retained local model's readiness: {shown:?}"
+    );
+}
+
+#[test]
+fn console_screenshot_control_follows_platform_capability() {
+    let mac = runtime("mac-picker-console", true, PANE_SIZE);
+    assert!(mac.find("remote-include-screenshot").is_some());
+    assert!(mac.find("screenshot-unsupported").is_none());
+    assert!(mac.find("remote-include-hotwords").is_some());
+    let linux = runtime("linux-picker-console", true, PANE_SIZE);
+    assert!(linux.find("remote-include-screenshot").is_some());
+    assert!(linux.find("screenshot-support").is_some());
+    assert!(linux.find("screenshot-unsupported").is_none());
+    assert!(linux.find("remote-include-clipboard").is_some());
+    assert!(linux.find("remote-include-hotwords").is_some());
+}
+
+#[test]
+fn console_catalog_and_choices_stay_inside_the_general_picker() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    tap(&mut rt, "console-model-trigger");
+    assert_eq!(rt.state.open, Some(Menu::Pick("console-model")));
+    tap_option(&mut rt, 1);
+    assert_eq!(
+        rt.state.settings.remote_transcription.console.provider_key,
+        "opencode"
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.console.model_id,
+        "audio-general"
+    );
+    tap(&mut rt, "remote-include-clipboard");
+    assert!(rt.state.settings.remote_transcription.include_clipboard);
+}
+
+#[test]
+fn console_hotwords_toggle_keeps_model_variant_and_is_independent() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    rt.state.settings.remote_transcription.console.variant = "high".into();
+    rt.invalidate();
+    settle(&mut rt);
+    let saved = rt.state.settings.remote_transcription.console.clone();
+    let screenshot = rt.state.settings.remote_transcription.include_screenshot;
+    let clipboard = rt.state.settings.remote_transcription.include_clipboard;
+    assert!(!rt.state.settings.remote_transcription.include_hotwords);
+    assert!(
+        texts(&rt).iter().any(|text| text == "Hotwords"),
+        "the Hotwords switch has its translated title"
+    );
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "Include canonical Vocabulary hotwords with each remote dictation"),
+        "the Hotwords switch explains what it includes"
+    );
+
+    scroll_into_view(&mut rt, "remote-include-hotwords", "model-scroll");
+    tap(&mut rt, "remote-include-hotwords");
+    assert!(rt.state.settings.remote_transcription.include_hotwords);
+    assert_eq!(
+        rt.state.settings.remote_transcription.console, saved,
+        "toggling Hotwords never clears or changes provider, model, or variant"
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.include_screenshot,
+        screenshot
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.include_clipboard,
+        clipboard
+    );
+
+    tap(&mut rt, "remote-include-hotwords");
+    assert!(!rt.state.settings.remote_transcription.include_hotwords);
+    assert_eq!(rt.state.settings.remote_transcription.console, saved);
+}
+
+#[test]
+fn console_hotwords_switch_does_not_depend_on_screenshot_capability() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    rt.state.platform.caps.remote_screenshot = false;
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("remote-include-screenshot").is_none());
+    assert!(rt.find("screenshot-unsupported").is_some());
+    assert!(
+        rt.find("remote-include-hotwords").is_some(),
+        "Hotwords has no image capability and stays available without screenshots"
+    );
+}
+
+#[test]
+fn the_console_model_menu_matches_its_trigger() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    crate::rune_ui::picker::console::fixture_long(&mut rt.state);
+    rt.invalidate();
+    settle(&mut rt);
+
+    let trigger = element(&rt, "console-model-trigger").rect;
+    tap(&mut rt, "console-model-trigger");
+    let menu = open_listbox(&rt).rect;
+    assert!(
+        (menu[0] - trigger[0]).abs() < 0.5,
+        "left edges: menu={menu:?} trigger={trigger:?}"
+    );
+    assert!(
+        (menu[2] - trigger[2]).abs() < 0.5,
+        "widths: menu={menu:?} trigger={trigger:?}"
+    );
+    assert!(
+        menu[2] > 220.0,
+        "a long model name must not fall to the kit's 160 pt menu floor: {menu:?}"
+    );
+}
+
+#[test]
+fn the_console_variant_row_saves_clears_and_keeps_a_stale_choice() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    assert_eq!(
+        a11y_value(&rt, "console-variant-trigger").as_deref(),
+        Some("Default")
+    );
+    tap(&mut rt, "console-variant-trigger");
+    tap_option(&mut rt, 3);
+    assert_eq!(
+        rt.state.settings.remote_transcription.console.variant,
+        "high"
+    );
+
+    // Switching the model clears the effort for it.
+    tap(&mut rt, "console-model-trigger");
+    tap_option(&mut rt, 1);
+    assert_eq!(rt.state.settings.remote_transcription.console.variant, "");
+    assert!(
+        rt.find("console-variant-trigger").is_none(),
+        "a model without efforts and no saved variant hides the Variant row"
+    );
+
+    // A saved ID this catalog lacks still shows as itself, never Default.
+    rt.state.settings.remote_transcription.console.model_id = "audio-vision".into();
+    rt.state.settings.remote_transcription.console.variant = "ultra".into();
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(
+        a11y_value(&rt, "console-variant-trigger").as_deref(),
+        Some("ultra")
+    );
+    tap(&mut rt, "console-variant-trigger");
+    tap_option(&mut rt, 0);
+    assert_eq!(rt.state.settings.remote_transcription.console.variant, "");
+
+    // A non-image model hides Screenshot without clearing the saved pair.
+    rt.state.settings.remote_transcription.console.model_id = "audio-general".into();
+    rt.state.settings.remote_transcription.console.variant = "high".into();
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("remote-include-screenshot").is_none());
+    assert!(rt.find("remote-include-clipboard").is_some());
+
+    // Turning Screenshot on no longer clears an image-capable model/variant.
+    rt.state.settings.remote_transcription.console.model_id = "audio-vision".into();
+    rt.invalidate();
+    settle(&mut rt);
+    scroll_into_view(&mut rt, "remote-include-screenshot", "model-scroll");
+    tap(&mut rt, "remote-include-screenshot");
+    assert!(rt.state.settings.remote_transcription.include_screenshot);
+    assert_eq!(
+        rt.state.settings.remote_transcription.console.model_id,
+        "audio-vision"
+    );
+    assert_eq!(
+        rt.state.settings.remote_transcription.console.variant,
+        "high"
+    );
+}
+
+#[test]
+fn transcription_models_hide_screenshot_clipboard_and_variant_without_clearing_settings() {
+    let mut rt = runtime("mac-picker-console", true, PANE_SIZE);
+    crate::rune_ui::picker::console::fixture_transcription(&mut rt.state);
+    rt.state.settings.remote_transcription.include_screenshot = true;
+    rt.state.settings.remote_transcription.include_clipboard = true;
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("remote-include-screenshot").is_none());
+    assert!(rt.find("remote-include-clipboard").is_none());
+    assert!(rt.find("remote-include-hotwords").is_some());
+    assert!(rt.find("console-variant-trigger").is_none());
+    assert!(
+        rt.state.settings.remote_transcription.include_screenshot,
+        "hiding Screenshot never clears the saved switch"
+    );
+    assert!(
+        rt.state.settings.remote_transcription.include_clipboard,
+        "hiding Clipboard never clears the saved switch"
+    );
+}
+
+#[test]
 fn choosing_the_selected_installed_but_unchecked_model_checks_it() {
     use crate::transcription::models::{self, ModelRuntime};
 
@@ -3492,7 +3780,7 @@ fn the_language_menu_opens_on_its_chosen_language() {
     .position(|code| *code == "fr")
     .unwrap();
     let row = element(&rt, &format!("option{french}")).rect;
-    let list = listbox(&rt).rect;
+    let list = open_listbox(&rt).rect;
     assert!(
         row[1] >= list[1] - 0.5 && row[1] + row[3] <= list[1] + list[3] + 0.5,
         "row {row:?} outside list {list:?}"
@@ -4689,6 +4977,7 @@ fn goldens() {
         check_golden("portal", dark, GOLDEN_SIZE);
         for scene in [
             "history",
+            "history-recovery",
             "history-stats-strip",
             "captures",
             "mac-labs",
@@ -4698,6 +4987,10 @@ fn goldens() {
             "mac-translate-result",
             // Labs › Cancel in any mode: Hold's cancel row (issue 3399).
             "hold-cancel",
+            "mac-picker-console",
+            "mac-picker-console-device",
+            "mac-general-console",
+            "linux-picker-console",
             "output",
             "modes",
             "modes-picker",
@@ -4946,4 +5239,411 @@ fn fluid_speech_pros_details_list_only_the_fleurs_rows_its_card_publishes() {
             .any(|text| text.contains("publishes no FLEURS English figure"))
     );
     assert!(rt.find("published-toggle").is_some());
+}
+
+/// History Retry: a successful answer fills the same entry, empty or failed
+/// answers keep it retryable, and a deleted entry is never resurrected.
+#[test]
+fn history_retry_fills_in_place_and_keeps_failed_entries_retryable() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory =
+        std::env::temp_dir().join(format!("hex-rune-history-retry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::console("opencode", "fixture", Some("high")),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
+    rt.state.settings.labs.dictation_recovery = true;
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.history.reload(false);
+    rt.state.history.selected = Some(id);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("history-retry").is_some());
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text.contains("clipboard and screenshot"))
+    );
+
+    rt.state.history.retry = Some(history::Retry::finished(
+        id,
+        "fixture",
+        Err("offline".into()),
+    ));
+    rt.invalidate();
+    settle(&mut rt);
+    let entry = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert!(entry.final_text.is_empty(), "a failure changes nothing");
+    assert!(entry.recovery.is_some());
+    assert!(rt.find("recovery-retry-error").is_some());
+    assert!(rt.find("history-retry").is_some(), "it stays retryable");
+
+    rt.state.history.retry = Some(history::Retry::finished(id, "fixture", Ok("  ".into())));
+    rt.invalidate();
+    settle(&mut rt);
+    let entry = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert!(entry.final_text.is_empty(), "no speech does not fill it");
+    assert!(entry.recovery.is_some());
+    assert!(rt.find("recovery-retry-empty").is_some());
+
+    rt.state.history.retry = Some(history::Retry::finished(
+        id,
+        "fixture",
+        Ok("Ship it.".into()),
+    ));
+    rt.invalidate();
+    settle(&mut rt);
+    let entry = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert_eq!(entry.final_text, "Ship it.");
+    assert!(entry.recovery.is_none());
+    assert!(!entry.cancelled);
+    assert!(
+        !entry.has_recording(),
+        "Keep recordings is off after success"
+    );
+    assert_eq!(history.search("").len(), 1, "the retry never duplicates");
+    assert!(rt.find("history-retry").is_none());
+
+    let deleted = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::local(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    history.delete(deleted).unwrap();
+    rt.state.history.retry = Some(history::Retry::finished(
+        deleted,
+        "fixture",
+        Ok("late".into()),
+    ));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        history.search("").iter().all(|entry| entry.id != deleted),
+        "a deleted entry is not resurrected"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// Cancelled words plus their recording are one recoverable entry, and the
+/// retry still replaces its text in place after keeping a version.
+#[test]
+fn history_retry_replaces_cancelled_words_in_place() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory = std::env::temp_dir().join(format!(
+        "hex-rune-history-retry-words-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::console("opencode", "fixture", None),
+            Some("words kept from cancel".into()),
+        )
+        .unwrap()
+        .unwrap();
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
+    rt.state.settings.labs.dictation_recovery = true;
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.settings.labs.history_stats = true;
+    rt.state.history.reload(true);
+    rt.state.history.selected = Some(id);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        rt.find("history-retry").is_some(),
+        "cancelled words with a target stay retryable"
+    );
+    assert_eq!(
+        rt.state
+            .history
+            .stats
+            .as_ref()
+            .map(|stats| stats.dictations),
+        Some(0),
+        "an unfilled recovery entry is not a dictation"
+    );
+
+    rt.state.history.retry = Some(history::Retry::finished(
+        id,
+        "fixture",
+        Ok("words from the retry".into()),
+    ));
+    rt.invalidate();
+    settle(&mut rt);
+    let entry = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert_eq!(entry.final_text, "words from the retry");
+    assert_eq!(entry.versions.len(), 1);
+    assert_eq!(entry.versions[0].final_text, "words kept from cancel");
+    assert!(entry.recovery.is_none());
+    assert_eq!(history.search("").len(), 1);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// A Console recovery without a pinned or current model reports the error
+/// and stays retryable; it never falls back to a local model.
+#[test]
+fn console_retry_without_a_model_reports_and_stays_retryable() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory =
+        std::env::temp_dir().join(format!("hex-rune-console-retry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::console_unselected(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.console_dictation = true;
+    rt.state.settings.labs.dictation_recovery = true;
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.history.reload(false);
+    rt.state.history.selected = Some(id);
+    rt.invalidate();
+    settle(&mut rt);
+    tap(&mut rt, "history-retry");
+    settle(&mut rt);
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "Could not retry: Choose a Console model before dictating.")
+    );
+    assert!(
+        rt.find("history-retry").is_some(),
+        "the entry stays retryable after choosing a model"
+    );
+    let entry = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert!(entry.recovery.is_some());
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// With Labs › OpenCode Console dictation off, a saved Console recovery entry
+/// stays readable with its pinned metadata, Console Retry is disabled with a
+/// hint, Local recovery Retry still works, and re-enabling the Lab restores
+/// Console Retry with the saved pin.
+#[test]
+fn console_history_retry_is_blocked_with_lab_off_and_restored_with_lab_on() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory =
+        std::env::temp_dir().join(format!("hex-rune-console-retry-lab-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let console_id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::console("opencode", "gemini-4-hydrogen", Some("high")),
+            Some("gemini-4-hydrogen".into()),
+        )
+        .unwrap()
+        .unwrap();
+    let local_id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::local(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.settings.labs.dictation_recovery = true;
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.history.reload(false);
+    rt.state.history.selected = Some(console_id);
+    rt.invalidate();
+    settle(&mut rt);
+
+    let shown = texts(&rt);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Turn on Labs › OpenCode Console to retry this recording."),
+        "missing Lab hint: {shown:?}"
+    );
+    tap(&mut rt, "history-retry");
+    settle(&mut rt);
+    assert!(
+        rt.state.history.retry.is_none(),
+        "disabled Console Retry must not start a worker while Lab is off"
+    );
+    // Saved entry and pinned retry metadata stay readable.
+    let saved = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == console_id)
+        .unwrap();
+    let pin = saved.recovery.as_ref().unwrap().retry.as_ref().unwrap();
+    assert_eq!(pin.provider.as_deref(), Some("opencode"));
+    assert_eq!(pin.model.as_deref(), Some("gemini-4-hydrogen"));
+    assert_eq!(pin.variant.as_deref(), Some("high"));
+
+    // Local recovery Retry stays enabled while the Console Lab is off.
+    rt.state.history.selected = Some(local_id);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        !texts(&rt)
+            .iter()
+            .any(|text| text == "Turn on Labs › OpenCode Console to retry this recording."),
+        "Local recovery entry must not show Console Lab hint"
+    );
+
+    // Turning the Lab back on re-enables Console Retry with the saved pin.
+    rt.state.settings.labs.console_dictation = true;
+    rt.state.history.selected = Some(console_id);
+    rt.invalidate();
+    settle(&mut rt);
+    let shown = texts(&rt);
+    assert!(
+        shown.iter().any(|text| {
+            text == "Retry uses the saved audio only. The clipboard and screenshot weren't saved."
+        }),
+        "expected audio-only Console note once Lab is on: {shown:?}"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// With Labs › Replace and recover dictations off, a saved recovery entry
+/// stays readable, Retry is disabled with a hint, and turning the Lab on
+/// removes the hint.
+#[test]
+fn recovery_history_retry_is_blocked_with_dictation_recovery_lab_off() {
+    use crate::history::{
+        History, HistoryKind, HistoryRetention, HistoryRetry, HistoryStore, Recording,
+    };
+    let directory = std::env::temp_dir().join(format!(
+        "hex-rune-recovery-retry-lab-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let history = History::new(HistoryStore::open(
+        directory.join("history.json"),
+        HistoryRetention::Week,
+        crate::history::now_ms(),
+    ));
+    let id = history
+        .record_cancelled(
+            HistoryKind::Dictation,
+            900,
+            Recording::recovery_owned(vec![0.2; 1_600]).unwrap(),
+            HistoryRetry::local(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    rt.state.history = history::HistoryPane::shared(Some(history.clone()));
+    rt.state.history.reload(false);
+    rt.state.history.selected = Some(id);
+    rt.invalidate();
+    settle(&mut rt);
+
+    let hint = "Turn on Labs › Replace and recover dictations to retry this recording.";
+    let shown = texts(&rt);
+    assert!(
+        shown.iter().any(|text| text == hint),
+        "missing Lab hint: {shown:?}"
+    );
+    tap(&mut rt, "history-retry");
+    settle(&mut rt);
+    assert!(
+        rt.state.history.retry.is_none(),
+        "disabled Retry must not start a worker while the Lab is off"
+    );
+    let saved = history
+        .search("")
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .unwrap();
+    assert!(
+        saved.recovery.is_some(),
+        "saved recovery entry stays readable"
+    );
+
+    rt.state.settings.labs.dictation_recovery = true;
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        !texts(&rt).iter().any(|text| text == hint),
+        "turning the Lab on removes the hint"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
 }

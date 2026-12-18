@@ -1490,4 +1490,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Suggested", "Javasolt"),
     ("Recent", "Legutóbbi"),
     ("Search sessions…", "Munkamenetek keresése…"),
+    ("Retry uses the saved audio only. The clipboard and screenshot weren't saved.", "Az újrapróbálás csak a mentett hangot használja. A vágólap szövege és a képernyőkép nem lett elmentve."),
+    ("Could not retry: {}", "Nem sikerült újrapróbálni: {}"),
 ];

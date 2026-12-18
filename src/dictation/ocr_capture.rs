@@ -5,6 +5,14 @@
 //! simply leave the dictation without a prompt. When the transcription runs,
 //! the text is recorded on its History entry, not in the diagnostic logs. The
 //! inference task waits for this capture's OCR read before transcribing.
+//!
+//! Local dictation starts OCR only when the selected local model reads prompts
+//! (Whisper/Qwen3-ASR). Hotkey Console captures use [`OcrCapture::start_for_remote`]
+//! instead: explicit Labs › Read text from screen (`labs.local_ocr`) alone gates
+//! them, because the active Console model is not the local model. Console chat
+//! includes the text only when no screenshot is attached; Console transcription
+//! sends it in the multipart prompt. Programmatic `/dictations`, History Retry,
+//! and Annotate never start OCR.
 
 use std::sync::mpsc;
 use std::time::Instant;
@@ -25,6 +33,21 @@ impl OcrCapture {
         if !crate::labs::local_ocr() || !crate::dictation::vocabulary::uses_ocr_prompt() {
             return Self::default();
         }
+        Self::spawn_read()
+    }
+
+    /// Starts one background OCR read for a hotkey Console capture. The Labs
+    /// switch is the only gate: the active Console model is not the selected
+    /// local model, so `uses_ocr_prompt` must not suppress this read. Failures
+    /// leave the Console request without OCR (fail-open).
+    pub(crate) fn start_for_remote() -> Self {
+        if !crate::labs::local_ocr() {
+            return Self::default();
+        }
+        Self::spawn_read()
+    }
+
+    fn spawn_read() -> Self {
         ocr::prepare();
         let (sender, receiver) = mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -65,12 +88,26 @@ impl OcrCapture {
     }
 
     /// Takes this capture's OCR text, waiting for the background read to
-    /// finish. Called on the inference worker, never the hotkey path.
+    /// finish. Called on the output/inference worker, never the hotkey path.
     pub(crate) fn take(&mut self) -> Option<String> {
         let read = self.read.take()?;
         match read.recv() {
             Ok(text) if !text.trim().is_empty() => Some(text),
             Ok(_) | Err(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> bool {
+        self.read.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(text: &str) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let _ = sender.send(text.to_owned());
+        Self {
+            read: Some(receiver),
         }
     }
 }
